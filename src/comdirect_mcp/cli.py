@@ -2,11 +2,13 @@
 Command line entry point.
 
     comdirect-mcp                   run the MCP server over stdio (what MCP clients start)
+    comdirect-mcp --demo            run it with synthetic data, without comdirect account
     comdirect-mcp configure         store the credentials in the OS keychain
     comdirect-mcp configure --delete
 """
 
 import argparse
+import os
 import sys
 from getpass import getpass
 
@@ -15,6 +17,7 @@ from keyring.errors import KeyringError, PasswordDeleteError
 
 from . import __version__
 from .credentials import KEYRING_SERVICE, keyring_get
+from .demo import DEMO_ENV
 
 PROMPTS = [
     # (keychain entry, prompt, hide input)
@@ -63,15 +66,24 @@ def main(argv: list[str] | None = None) -> None:
         description="Read-only MCP server for the comdirect banking API. Without a command, runs the server (stdio).",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    demo_help = "serve synthetic demo data: no credentials, no TAN, no connection to comdirect"
+    parser.add_argument("--demo", action="store_true", help=demo_help)
     commands = parser.add_subparsers(dest="command")
-    commands.add_parser("serve", help="run the MCP server over stdio (default)")
+    serve_parser = commands.add_parser("serve", help="run the MCP server over stdio (default)")
+    # SUPPRESS keeps a --demo given before the command.
+    serve_parser.add_argument("--demo", action="store_true", default=argparse.SUPPRESS, help=demo_help)
     configure_parser = commands.add_parser("configure", help="store the credentials in the OS keychain")
     configure_parser.add_argument("--delete", action="store_true", help="remove the stored credentials")
     args = parser.parse_args(argv)
 
     if args.command == "configure":
+        if args.demo:
+            parser.error("--demo applies to the server, not to configure")
         sys.exit(configure(delete=args.delete))
 
+    if args.demo:
+        # Read by the server module on import.
+        os.environ[DEMO_ENV] = "1"
     from .server import main as serve
 
     serve()

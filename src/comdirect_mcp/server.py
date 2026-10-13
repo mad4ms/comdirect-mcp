@@ -3,7 +3,7 @@ MCP server exposing comdirect accounts, transactions, depots and documents (read
 
 Run it over stdio with the `comdirect-mcp` command (or `python -m comdirect_mcp`).
 Credentials come from COMDIRECT_* environment variables, the OS keychain or a `.env` file
-(see credentials.py).
+(see credentials.py). COMDIRECT_MCP_DEMO=1 serves synthetic data instead (see demo.py).
 """
 
 import dataclasses
@@ -50,6 +50,7 @@ from .auth import TanChallenge
 from .categories import FORMAT_HELP, CategoryRule, CategoryRulesError, categories_path, load_rules
 from .client import ACCOUNT_HISTORY_DAYS, ComdirectClient
 from .credentials import MissingCredentialsError, load_credentials
+from .demo import DEMO_CATEGORIES, DEMO_CATEGORY_RULES, DEMO_ENV, DemoComdirectClient
 from .document_text import MAX_PDF_BYTES, MAX_PDF_PAGES, MAX_TEXT_CHARS, UNTRUSTED_NOTICE, html_text, pdf_text
 from .domain.models import Document, Transaction
 from .exceptions import AuthenticationError, DataError, TransactionFilterError
@@ -117,6 +118,9 @@ CACHE_TTL = float(os.environ.get("COMDIRECT_MCP_CACHE_TTL", "60"))
 
 MAX_DOCUMENT_BYTES = int(os.environ.get("COMDIRECT_MCP_MAX_DOCUMENT_BYTES", str(10 * 1024 * 1024)))
 
+# Synthetic data of a fictitious customer: no credentials, no TAN, no network (cli: --demo).
+DEMO_MODE = os.environ.get(DEMO_ENV, "").lower() in ("1", "true", "yes")
+
 READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 
 NOT_LOGGED_IN = "Not logged in to comdirect. Call the `login` tool first."
@@ -147,12 +151,12 @@ class _ServerState:
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._client: ComdirectClient | None = None
+        self._client: ComdirectClient | DemoComdirectClient | None = None
         self._pending: _PendingLogin | None = None
         self._unconfirmed_challenges = 0
         self._document_mime_types: dict[str, str] = {}
 
-    def logged_in_client(self) -> ComdirectClient:
+    def logged_in_client(self) -> ComdirectClient | DemoComdirectClient:
         with self._lock:
             if self._client is None or not self._client.is_logged_in:
                 raise ToolError(NOT_LOGGED_IN)
@@ -176,7 +180,11 @@ class _ServerState:
                     "the MCP server."
                 )
             if self._client is None:
-                self._client = ComdirectClient(credentials=_load_credentials(), cache_ttl=CACHE_TTL)
+                self._client = (
+                    DemoComdirectClient()
+                    if DEMO_MODE
+                    else ComdirectClient(credentials=_load_credentials(), cache_ttl=CACHE_TTL)
+                )
             with _comdirect_errors():
                 challenge = self._client.start_login(tan_type="P_TAN_PUSH")
             self._unconfirmed_challenges += 1
@@ -277,12 +285,18 @@ async def _lifespan(server: MCPServer) -> AsyncIterator[None]:
             logger.exception("Logout on shutdown failed")
 
 
+DEMO_INSTRUCTIONS = (
+    "DEMO MODE: all data is synthetic sample data of the fictitious customer Max Mustermann, not a real account; "
+    "`login` succeeds at once without TAN. "
+)
+
 mcp = MCPServer(
     name="comdirect",
     title="comdirect",
     version=__version__,
     website_url="https://github.com/mad4ms/comdirect-mcp",
-    instructions=(
+    instructions=(DEMO_INSTRUCTIONS if DEMO_MODE else "")
+    + (
         "Read-only access to the user's comdirect bank accounts, transactions, securities depots, card balances, "
         "wealth overview, portfolio allocation, security metadata, order book and postbox documents. "
         "Order tools only read existing orders; they cannot place or change orders. "
@@ -415,6 +429,8 @@ async def _push_tan_approval(
 ) -> Elicit[PushTanConfirmation] | PushTanConfirmation:
     """Asks the user to confirm the push TAN; without a usable dialog the user gets a fixed approval window."""
     _log_login_round(ctx)
+    if DEMO_MODE:
+        return PushTanConfirmation()
     if SKIP_ELICITATION or not _supports_form_elicitation(ctx):
         logger.warning("No confirmation dialog; waiting %ss for the push TAN approval", PUSH_TAN_FALLBACK_WAIT)
         await anyio.sleep(PUSH_TAN_FALLBACK_WAIT)
@@ -862,7 +878,7 @@ def _document_result(result: DocumentResult, *extra: ContentBlock) -> CallToolRe
     )
 
 
-def _download(client: ComdirectClient, document_id: str, mime_type: str) -> bytes:
+def _download(client: ComdirectClient | DemoComdirectClient, document_id: str, mime_type: str) -> bytes:
     with _comdirect_errors():
         content = client.download_document(document_id, mime_type)
     if len(content) > MAX_DOCUMENT_BYTES:
@@ -952,6 +968,8 @@ def document_file(document_id: str) -> bytes:
 
 
 def _category_rules() -> tuple[CategoryRule, ...]:
+    if DEMO_MODE:
+        return DEMO_CATEGORY_RULES
     try:
         rules = load_rules()
     except CategoryRulesError as e:
@@ -967,6 +985,9 @@ def _category_rules() -> tuple[CategoryRule, ...]:
 @mcp.resource("comdirect://categories", title="Category rules", mime_type="text/plain")
 def category_rules() -> str:
     """The user's local category rules for summarize_transactions(group_by="category"), with their format."""
+    if DEMO_MODE:
+        note = "Demo mode: built-in sample rules; the local rules file is not read."
+        return f"{FORMAT_HELP}\n\n{note}\n\n{DEMO_CATEGORIES}"
     path = categories_path()
     try:
         content = path.read_text(encoding="utf-8")
@@ -989,6 +1010,8 @@ def _month(value: str) -> date:
 
 
 def _has_category_rules() -> bool:
+    if DEMO_MODE:
+        return True
     try:
         return bool(load_rules())
     except CategoryRulesError:
@@ -1123,6 +1146,8 @@ def _configure_logging() -> None:
 
 def main():
     _configure_logging()
+    if DEMO_MODE:
+        logger.warning("DEMO MODE – synthetic data, no connection to comdirect")
     mcp.run()  # stdio
 
 

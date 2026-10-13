@@ -91,6 +91,22 @@ Then ask, e.g. *„Welche Abos zahle ich, und was kosten sie im Jahr?“* The as
 the push in the app. VS Code, Ollama and more: [Configure MCP clients](docs/how-to/configure-mcp-clients.md) ·
 step by step: [Getting started](docs/tutorials/getting-started.md) · problems: [Troubleshoot](docs/how-to/troubleshoot.md).
 
+## Demo mode
+
+Try the server without a comdirect account, or record a demo: `--demo` serves realistic, invented data of a
+fictitious customer (Max Mustermann: Girokonto, Tagesgeld, Visa card, depot, postbox). No credentials, no TAN, no
+network; `login` succeeds at once. Account and document names carry a "(Demo)" mark.
+
+```json
+{ "mcpServers": { "comdirect-demo": { "command": "uvx", "args": ["comdirect-mcp@<version>", "--demo"] } } }
+```
+
+```bash
+claude mcp add --transport stdio --scope user comdirect-demo -- uvx comdirect-mcp@<version> --demo
+```
+
+`COMDIRECT_MCP_DEMO=1` does the same as `--demo`.
+
 ## Python library
 
 ```python

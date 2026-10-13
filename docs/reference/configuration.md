@@ -6,6 +6,7 @@
 | --- | --- |
 | `comdirect-mcp` | Runs the MCP server over stdio (what MCP clients start) |
 | `comdirect-mcp serve` | Same, explicit |
+| `comdirect-mcp --demo`, `comdirect-mcp serve --demo` | Runs the server with synthetic demo data: no credentials, no keychain, no TAN, no network (sets `COMDIRECT_MCP_DEMO=1`) |
 | `comdirect-mcp configure` | Stores the credentials in the OS keychain (prompts; Enter keeps a stored value) |
 | `comdirect-mcp configure --delete` | Removes the stored credentials from the keychain |
 | `comdirect-mcp --version` | Prints the version |
@@ -31,6 +32,7 @@ Environment variables, read when the server starts:
 
 | Variable | Default | Description |
 | --- | --- | --- |
+| `COMDIRECT_MCP_DEMO` | unset | `true`, `1` or `yes` serves synthetic data of a fictitious customer instead of a comdirect account: `login` succeeds without TAN, credentials and keychain are not read, built-in sample category rules replace the local rules file |
 | `COMDIRECT_MCP_PUSH_TAN_WAIT` | `30` | Seconds to wait for the push TAN approval when the client cannot show a confirmation dialog |
 | `COMDIRECT_MCP_SKIP_ELICITATION` | unset | `1`: do not show the confirmation dialog, wait `COMDIRECT_MCP_PUSH_TAN_WAIT` seconds for the approval in the app instead. Rarely needed: a decline within one second is already treated as a client that did not show the dialog |
 | `COMDIRECT_MCP_LOG_FILE` | unset (stderr) | File the server appends its log to; useful when the client hides stderr |

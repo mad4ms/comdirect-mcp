@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Demo mode (`comdirect-mcp --demo` or `COMDIRECT_MCP_DEMO=1`): every tool, resource and prompt works with
+  realistic, invented data of a fictitious customer - accounts, six months of transactions with subscriptions and
+  standing orders, a depot with order book, and postbox PDFs. No credentials, no TAN, no network. For demo videos
+  and trying the server without a comdirect account.
+- `DemoComdirectClient`: the same interface as `ComdirectClient`, with the demo data, for scripts and tests.
+
 ## [0.6.1] - 2026-10-13
 
 ### Changed

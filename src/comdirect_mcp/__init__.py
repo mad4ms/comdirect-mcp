@@ -5,6 +5,7 @@ from importlib.metadata import PackageNotFoundError, version
 from ._openapi.exceptions import ApiException
 from .auth import TanChallenge
 from .client import ComdirectClient
+from .demo import DemoComdirectClient
 from .exceptions import AuthenticationError, ComdirectError, DataError, TanError, TransactionFilterError
 
 try:
@@ -18,6 +19,7 @@ __all__ = [
     "ComdirectClient",
     "ComdirectError",
     "DataError",
+    "DemoComdirectClient",
     "TanChallenge",
     "TanError",
     "TransactionFilterError",

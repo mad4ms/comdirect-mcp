@@ -47,6 +47,22 @@ Account transaction dates are passed as `YYYY-MM-DD` strings and filtering is en
 to the banking API's `CREDIT`/`DEBIT`; the Python client also accepts these native values. Date filters cannot
 be combined with `NOTBOOKED`. All methods are thread-safe with respect to token refresh.
 
+## `DemoComdirectClient`
+
+```python
+from comdirect_mcp import DemoComdirectClient
+
+client = DemoComdirectClient(today: date | None = None)
+client.login()  # at once, no TAN
+```
+
+Same public members and signatures as `ComdirectClient` (a test enforces it), backed by synthetic data of a
+fictitious customer instead of the API: two accounts with six months of transactions, a Visa card, a depot with
+positions, movements and orders, and postbox documents (generated PDFs and one HTML message). The data is
+deterministic and relative to `today` (default: the current date). No network, no credentials. Data methods raise
+`AuthenticationError` before `login()`, unknown ids raise `DataError`. The server uses it in demo mode
+(`--demo`, see [Configuration](configuration.md)).
+
 ## Models
 
 Frozen dataclasses in `comdirect_mcp.domain.models`. Amounts are `Decimal`, dates `datetime.date`. The comdirect

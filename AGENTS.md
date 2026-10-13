@@ -13,6 +13,7 @@ src/comdirect_mcp/server.py     MCP tools, login via elicitation (Resolve/Elicit
 src/comdirect_mcp/views.py      compact agent-facing views, masking, summarize_transactions aggregation
 src/comdirect_mcp/credentials.py  credential lookup: environment -> OS keychain -> .env
 src/comdirect_mcp/client.py     ComdirectClient: API calls, token refresh (thread-safe)
+src/comdirect_mcp/demo.py       DemoComdirectClient: synthetic data for `--demo`, same interface
 src/comdirect_mcp/auth.py       OAuth + session + 2FA (start/complete/refresh)
 src/comdirect_mcp/domain/       frozen dataclasses + mappers from generated models
 src/comdirect_mcp/_openapi/     GENERATED vendor code - never edit

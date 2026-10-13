@@ -111,6 +111,49 @@ class ComdirectApiClient(ApiClient):
 ACCOUNT_HISTORY_DAYS = 180
 
 
+def transaction_filter(
+    transaction_state: str | None,
+    transaction_direction: str | None,
+    min_booking_date: str | None,
+    max_booking_date: str | None,
+) -> tuple[Callable[[Transaction], bool], str | None, date | None]:
+    """Validates the transaction filters; returns the local filter, the API direction and the lower date."""
+    try:
+        lower = date.fromisoformat(min_booking_date) if min_booking_date else None
+        upper = date.fromisoformat(max_booking_date) if max_booking_date else None
+    except ValueError as error:
+        raise TransactionFilterError("Booking-date filters must be YYYY-MM-DD dates.") from error
+    if lower and upper and lower > upper:
+        raise TransactionFilterError("min_booking_date must be on or before max_booking_date.")
+    if transaction_state == "NOTBOOKED" and (lower or upper):
+        raise TransactionFilterError("Pending transactions have no booking date; omit booking-date filters.")
+    directions = {
+        "INCOMING": "CREDIT",
+        "OUTGOING": "DEBIT",
+        "CREDIT": "CREDIT",
+        "DEBIT": "DEBIT",
+        "CREDIT_AND_DEBIT": "CREDIT_AND_DEBIT",
+    }
+    if transaction_direction is not None and transaction_direction not in directions:
+        raise TransactionFilterError("Use INCOMING or OUTGOING as transaction_direction.")
+    api_direction = directions.get(transaction_direction) if transaction_direction else None
+
+    def matches(tx: Transaction) -> bool:
+        if lower or upper:
+            if tx.booking_date is None:
+                raise TransactionFilterError("A transaction has no booking date; omit booking-date filters.")
+            if (lower and tx.booking_date < lower) or (upper and tx.booking_date > upper):
+                return False
+        if api_direction in ("CREDIT", "DEBIT"):
+            if tx.amount is None:
+                raise TransactionFilterError("A transaction has no amount; omit the direction filter.")
+            if (api_direction == "CREDIT" and tx.amount <= 0) or (api_direction == "DEBIT" and tx.amount >= 0):
+                return False
+        return True
+
+    return matches, api_direction, lower
+
+
 class ComdirectClient:
     # Refresh the access token this many seconds before it expires.
     TOKEN_REFRESH_MARGIN = 60
@@ -280,38 +323,9 @@ class ComdirectClient:
         Iterates over all transactions for an account, handling pagination automatically.
         Note: The API only supports paging for 'BOOKED' transactions.
         """
-        try:
-            lower = date.fromisoformat(min_booking_date) if min_booking_date else None
-            upper = date.fromisoformat(max_booking_date) if max_booking_date else None
-        except ValueError as error:
-            raise TransactionFilterError("Booking-date filters must be YYYY-MM-DD dates.") from error
-        if lower and upper and lower > upper:
-            raise TransactionFilterError("min_booking_date must be on or before max_booking_date.")
-        if transaction_state == "NOTBOOKED" and (lower or upper):
-            raise TransactionFilterError("Pending transactions have no booking date; omit booking-date filters.")
-        directions = {
-            "INCOMING": "CREDIT",
-            "OUTGOING": "DEBIT",
-            "CREDIT": "CREDIT",
-            "DEBIT": "DEBIT",
-            "CREDIT_AND_DEBIT": "CREDIT_AND_DEBIT",
-        }
-        if transaction_direction is not None and transaction_direction not in directions:
-            raise TransactionFilterError("Use INCOMING or OUTGOING as transaction_direction.")
-        api_direction = directions.get(transaction_direction) if transaction_direction else None
-
-        def matches(tx: Transaction) -> bool:
-            if lower or upper:
-                if tx.booking_date is None:
-                    raise TransactionFilterError("A transaction has no booking date; omit booking-date filters.")
-                if (lower and tx.booking_date < lower) or (upper and tx.booking_date > upper):
-                    return False
-            if api_direction in ("CREDIT", "DEBIT"):
-                if tx.amount is None:
-                    raise TransactionFilterError("A transaction has no amount; omit the direction filter.")
-                if (api_direction == "CREDIT" and tx.amount <= 0) or (api_direction == "DEBIT" and tx.amount >= 0):
-                    return False
-            return True
+        matches, api_direction, lower = transaction_filter(
+            transaction_state, transaction_direction, min_booking_date, max_booking_date
+        )
 
         if transaction_state not in (None, "BOOKED"):
             res = self._get_account_transactions_page(
