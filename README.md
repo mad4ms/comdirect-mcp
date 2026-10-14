@@ -84,7 +84,13 @@ claude mcp add --transport stdio --scope user comdirect -- uvx comdirect-mcp@0.6
 or Claude Desktop, LM Studio and others:
 
 ```json
-{ "mcpServers": { "comdirect": { "command": "uvx", "args": ["comdirect-mcp@0.6.1"] } } }
+{ "mcpServers": 
+  { "comdirect": 
+    { "command": "uvx", 
+    "args": ["comdirect-mcp@0.6.1"] 
+    } 
+  }
+}
 ```
 
 Then ask, e.g. *„Welche Abos zahle ich, und was kosten sie im Jahr?“* The assistant calls `login` and you approve
@@ -96,6 +102,8 @@ step by step: [Getting started](docs/tutorials/getting-started.md) · problems: 
 Try the server without a comdirect account, or record a demo: `--demo` serves realistic, invented data of a
 fictitious customer (Max Mustermann: Girokonto, Tagesgeld, Visa card, depot, postbox). No credentials, no TAN, no
 network; `login` succeeds at once. Account and document names carry a "(Demo)" mark.
+
+![Demo: LM Studio with a local model answers "Welche Abos zahle ich?" from the demo data](docs/assets/demo.gif)
 
 ```json
 { "mcpServers": { "comdirect-demo": { "command": "uvx", "args": ["comdirect-mcp@<version>", "--demo"] } } }
