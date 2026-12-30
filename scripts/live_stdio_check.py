@@ -67,6 +67,12 @@ parser.add_argument(
     "--depot-only", action="store_true", help="One login; check only depot movements and their filters"
 )
 parser.add_argument("--remaining-only", action="store_true", help="One login; targeted new read and document tools")
+parser.add_argument(
+    "--confirm-in-chat",
+    action="store_true",
+    help="Client without a login dialog: complete the login with confirm_login",
+)
+parser.add_argument("--server-log", help="File for the server log (login steps and errors, no account data)")
 options = parser.parse_args()
 if options.wait < 1 or options.refresh_wait < 0:
     parser.error("wait must be positive and refresh-wait nonnegative")
@@ -170,6 +176,7 @@ def params():
             "COMDIRECT_ENV_FILE": "",
             "COMDIRECT_MCP_UNMASK_IBANS": "false",
             "COMDIRECT_MCP_MASK_NAMES": "true",
+            **({"COMDIRECT_MCP_LOG_FILE": str(Path(options.server_log).resolve())} if options.server_log else {}),
         },
     )
 
@@ -245,8 +252,18 @@ async def offline():
                 await invoke(client, "logout")
 
 
+async def confirm_in_chat(client):
+    """Like an assistant in a client without a dialog: ask the user, then call confirm_login once."""
+    print("PUSH TAN: approve in photoTAN; enter approved only after approval, or cancel", flush=True)
+    answer = await asyncio.to_thread(sys.stdin.readline)
+    if answer.strip().lower() != "approved":
+        return None
+    return await invoke(client, "confirm_login")
+
+
 async def live():
     calls.clear()
+    expected_calls = EXPECTED if options.confirm_in_chat else EXPECTED - {"confirm_login"}
     today = date.today()
     since = (today - timedelta(days=30)).isoformat()
     end = today.isoformat()
@@ -254,18 +271,21 @@ async def live():
         async with Client(
             stdio_client(params(), errlog=errlog),
             mode="auto",
-            elicitation_callback=approve,
+            elicitation_callback=None if options.confirm_in_chat else approve,
             read_timeout_seconds=300 if options.manual_approval else 120,
         ) as client:
             await catalog(client, "LIVE stdio")
             logged_in = False
             try:
                 login = await invoke(client, "login")
+                if options.confirm_in_chat and login:
+                    check("login: waits for confirm_login", login.get("status") == "waiting_for_approval")
+                    login = await confirm_in_chat(client)
                 if not login or login.get("status") != "logged_in":
                     print("STOP: login failed; no retry", flush=True)
                     return
                 logged_in = True
-                check("login: exactly one elicitation approval", elicitations == 1)
+                check("login: expected number of dialogs", elicitations == (0 if options.confirm_in_chat else 1))
                 started = asyncio.get_running_loop().time()
                 accounts = await invoke(client, "list_accounts")
                 cards = await invoke(client, "list_cards")
@@ -637,6 +657,17 @@ async def live():
                                 client, "summarize_depot_performance", {"depot_id": depot["id"]}
                             )
                             if performance:
+                                print(
+                                    "INFO performance: first movement year="
+                                    + str(performance.get("first_movement"))[:4]
+                                    + ", return available="
+                                    + str("return_percent" in performance)
+                                    + ", sales="
+                                    + str(performance["sales_count"])
+                                    + ", without gain="
+                                    + str(performance["sales_without_gain"]),
+                                    flush=True,
+                                )
                                 check(
                                     "performance: either a return or a reason",
                                     ("return_percent" in performance) != ("return_unavailable" in performance),
@@ -659,8 +690,24 @@ async def live():
                                 + str(sum("instrument_name" not in p for p in positions["positions"])),
                                 flush=True,
                             )
+                recurring = await invoke(client, "find_recurring_payments")
+                if recurring:
+                    kinds = [p.get("kind", "contract") for p in recurring["payments"]]
+                    print(
+                        "INFO recurring payments by kind=" + str({k: kinds.count(k) for k in sorted(set(kinds))}),
+                        flush=True,
+                    )
+                    counted = [p for p in recurring["payments"] if not p.get("ended") and not p.get("kind")]
+                    check(
+                        "recurring: yearly total covers active contracts only",
+                        recurring["payments_truncated"]
+                        or sum((Decimal(p["yearly_cost"]) for p in counted), Decimal(0))
+                        == Decimal(recurring["yearly_cost"]),
+                    )
                 income = await invoke(client, "list_investment_income")
                 if income:
+                    kinds = {t["kind"]: t["count"] for t in income["totals"]}
+                    print("INFO income payments by kind=" + str(kinds), flush=True)
                     check(
                         "income: only money in, totals match the count",
                         all(Decimal(p["amount"]) > 0 for p in income["payments"])
@@ -770,7 +817,8 @@ async def live():
                         flush=True,
                     )
                 await invoke(client, "list_accounts")
-                check("all data tools before logout exercised", calls == EXPECTED - {"logout", "confirm_login"})
+                print("INFO tools not called=" + str(sorted(expected_calls - {"logout"} - calls)), flush=True)
+                check("all data tools before logout exercised", calls == expected_calls - {"logout"})
             finally:
                 await invoke(client, "logout")
                 result = await invoke(client, "list_accounts", error=True)
@@ -782,7 +830,7 @@ async def live():
                 )
                 await invoke(client, "logout")
                 if logged_in:
-                    check("logout: all tools exercised", calls == EXPECTED - {"confirm_login"})
+                    check("logout: all tools exercised", calls == expected_calls)
                 else:
                     print("SKIP data-tool coverage: login did not complete", flush=True)
     print("RESULT failures=" + str(failures), flush=True)
@@ -886,7 +934,7 @@ async def remaining_live():
                 )
                 recurring = await invoke(client, "find_recurring_payments", {})
                 if recurring:
-                    active = [p for p in recurring["payments"] if not p.get("ended")]
+                    active = [p for p in recurring["payments"] if not p.get("ended") and not p.get("kind")]
                     check(
                         "recurring: yearly total matches active payments",
                         recurring["payments_truncated"]

@@ -228,7 +228,8 @@ class Authenticator:
             raise AuthenticationError("Missing x-once-authentication-info header in response")
 
         auth_info = json.loads(challenge_header)
-        logger.info("Received 2FA challenge of type: %s", auth_info.get("typ"))
+        # Names only: they show whether comdirect offers more than documented, e.g. a status link.
+        logger.info("Received 2FA challenge of type: %s, fields: %s", auth_info.get("typ"), sorted(auth_info))
 
         return TanChallenge(
             id=auth_info["id"],
