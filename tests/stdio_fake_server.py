@@ -2,6 +2,7 @@
 
 import os
 import socket
+import tempfile
 from unittest.mock import patch
 
 import keyring
@@ -36,6 +37,8 @@ if __name__ == "__main__":
         os.environ[name] = "synthetic"
     os.environ.pop("COMDIRECT_ENV_FILE", None)
     with (
+        tempfile.TemporaryDirectory() as state,
+        patch.dict(os.environ, {"COMDIRECT_MCP_LOGIN_STATE": f"{state}/login.json"}),
         patch("comdirect_mcp.client.Authenticator", FakeAuthenticator),
         patch.object(urllib3.PoolManager, "request", side_effect=FakeComdirect()),
         patch.object(requests.Session, "request", side_effect=RuntimeError("Network forbidden in tests")),

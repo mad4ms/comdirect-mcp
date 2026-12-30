@@ -45,7 +45,7 @@ Wer seine Kontoauszüge eh schon in ChatGPT kopiert: Macht, was ihr wollt, aber 
 ## Features
 
 - **Safe login**: push TAN confirmed in your client; stops before comdirect's lock after five unconfirmed
-  challenges; revokes the session on logout and shutdown
+  challenges, also across restarts; revokes the session on logout and shutdown
 - **Read-only by construction**: an HTTP allowlist stops every request that is not a login or read operation
 - **Credentials in the OS keychain**, tools with truthful annotations
 - **Answers on the server**: cash flow and spending per month, counterparty or your own
@@ -59,7 +59,7 @@ The API returns account transactions of the last 180 days only.
 
 | Tool | |
 | --- | --- |
-| `login` / `logout` | Start a session (push TAN) / end and revoke it |
+| `login`, `confirm_login`, `logout` | Start a session (push TAN), confirm it without a dialog, end and revoke it |
 | `list_accounts`, `list_cards`, `get_wealth_overview` | Balances of accounts, cards and all products |
 | `list_transactions` | Individual transactions, with text search and amount filters |
 | `summarize_transactions` | Income, expenses and net per month, counterparty, type or category |

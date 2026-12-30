@@ -267,7 +267,8 @@ async def test_every_tool_resource_and_prompt_in_demo_mode(demo, mode):
         assert (await client.call_tool("list_accounts", {})).is_error
 
         tools = {tool.name for tool in (await client.list_tools()).tools}
-    assert called == tools
+    # The demo login never waits, so there is nothing to confirm.
+    assert called == tools - {"confirm_login"}
 
 
 def test_demo_log_line(monkeypatch, caplog):

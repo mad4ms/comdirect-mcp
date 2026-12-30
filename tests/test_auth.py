@@ -168,3 +168,19 @@ def test_authentication_errors_do_not_expose_upstream_data(caplog):
     assert "invalid_grant" in str(error.value)
     assert "private upstream data" not in str(error.value)
     assert "private upstream data" not in caplog.text
+
+
+def test_rejected_credentials_have_their_own_error():
+    import pytest
+
+    from comdirect_mcp.exceptions import CredentialsRejectedError
+
+    auth = Authenticator("user", "pwd", "cid", "secret")
+    auth._session = MagicMock()
+    auth._session.post.return_value = _response(status=401, json_data={"error": "invalid_grant"})
+    with pytest.raises(CredentialsRejectedError):
+        auth.start()
+    auth._session.post.return_value = _response(status=503, json_data={})
+    with pytest.raises(AuthenticationError) as error:
+        auth.start()
+    assert not isinstance(error.value, CredentialsRejectedError)

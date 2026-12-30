@@ -53,9 +53,8 @@ Ollama has no built-in MCP client, so you connect the two with
 5. Ask it to log in to comdirect. ollmcp asks you to approve the `login` tool call; then the push arrives on
    your phone.
 
-ollmcp has no elicitation dialog. The server therefore uses its fallback window: approve the push in the app
-within 30 seconds; the server waits the full window and then confirms. For more time, register the server with
-`-e COMDIRECT_MCP_PUSH_TAN_WAIT=60` before the `comdirect` name.
+ollmcp has no elicitation dialog. Approve the push in the app within five minutes and then tell the model, e.g.
+"freigegeben"; it completes the login with `confirm_login`.
 
 ollmcp can also use Ollama Cloud models. Use only local models (no `-cloud` suffix) if your data should stay on
 your machine. Server logs are written to `~/.config/ollmcp/logs/`.

@@ -15,6 +15,7 @@ src/comdirect_mcp/credentials.py  credential lookup: environment -> OS keychain 
 src/comdirect_mcp/client.py     ComdirectClient: API calls, token refresh (thread-safe)
 src/comdirect_mcp/demo.py       DemoComdirectClient: synthetic data for `--demo`, same interface
 src/comdirect_mcp/auth.py       OAuth + session + 2FA (start/complete/refresh)
+src/comdirect_mcp/login_guard.py  login counters on disk, against locking the access
 src/comdirect_mcp/gate.py       allowlist and timeout for every HTTP request
 src/comdirect_mcp/performance.py  realised gains and return from depot movements
 src/comdirect_mcp/domain/       frozen dataclasses + mappers from generated models
@@ -58,7 +59,7 @@ Run all four before you report a change as done. Use `uv add` / `uv lock` for de
 - The authoritative API description is comdirect's PDF *REST API – Schnittstellenspezifikation*. A local copy may
   exist in `docs/reference/` (git-ignored, copyrighted - never commit it or quote large parts). Its rules beat
   the Swagger file: e.g. no TAN header for push, 9-digit request ids, max. 5 unconfirmed challenges.
-- Never weaken the login protections: `MAX_UNCONFIRMED_CHALLENGES`, explicit `P_TAN_PUSH`, revoke on logout and
+- Never weaken the login protections: the limits and the persistent counters in `login_guard.py`, explicit `P_TAN_PUSH`, revoke on logout and
   shutdown. Never add retries around login or TAN confirmation.
 
 - Never edit `src/comdirect_mcp/_openapi/`. Fix schema problems in `scripts/patch_openapi.py` and regenerate

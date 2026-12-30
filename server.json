@@ -44,9 +44,8 @@
           "isSecret": true
         },
         {
-          "name": "COMDIRECT_MCP_PUSH_TAN_WAIT",
-          "description": "Seconds to wait for the push TAN approval if the client cannot show a confirmation dialog",
-          "default": "30"
+          "name": "COMDIRECT_MCP_LOGIN_STATE",
+          "description": "File with the login counters (default ~/.local/state/comdirect-mcp/login.json)"
         },
         {
           "name": "COMDIRECT_MCP_UNMASK_IBANS",
@@ -78,7 +77,7 @@
         },
         {
           "name": "COMDIRECT_MCP_SKIP_ELICITATION",
-          "description": "Set to 1 to skip the login confirmation dialog and wait for the push TAN approval instead",
+          "description": "Set to 1 to skip the login confirmation dialog and confirm in the chat instead",
           "default": "false"
         },
         {

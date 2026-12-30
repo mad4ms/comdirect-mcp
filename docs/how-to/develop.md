@@ -23,6 +23,7 @@ src/comdirect_mcp/
 ├── credentials.py     # credential lookup: environment, OS keychain, .env
 ├── client.py          # ComdirectClient: API calls, token refresh
 ├── auth.py            # OAuth + session + 2FA flow (start/complete/refresh)
+├── login_guard.py     # login counters on disk, against locking the online access
 ├── gate.py            # read-only allowlist and timeouts for every HTTP request
 ├── performance.py     # realised gains and return from depot movements
 ├── domain/            # frozen dataclasses and mappers from the generated models

@@ -61,6 +61,7 @@ No model is immune to prompt injection. Keep a human in the loop for anything th
 - Each session needs a 2FA approval on your phone.
 - Tokens live in memory only. On logout and when the server stops, the session is revoked at comdirect so it
   cannot be extended; the last access token expires within 10 minutes.
-- The server refuses new logins after three unconfirmed TAN challenges, before comdirect locks the access at five.
+- The server refuses new logins after three unconfirmed TAN challenges, before comdirect locks the access at five. The
+  counters are kept on disk, without credentials or account data.
 
 The threat model and how to report vulnerabilities: [SECURITY.md](../../SECURITY.md).

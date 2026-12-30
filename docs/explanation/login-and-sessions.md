@@ -39,12 +39,13 @@ sequenceDiagram
   is a *multi round-trip request*: the server answers `input_required`, the client asks the user and retries the
   call with the answer. Older clients get a regular `elicitation/create` request during the call. The server keeps
   the started challenge between the rounds, so the push is sent only once.
-- **Fallback.** Clients without elicitation support get a fixed approval window
-  (`COMDIRECT_MCP_PUSH_TAN_WAIT`, default 30 s). There is no way to ask comdirect whether the push was approved,
-  so the server cannot poll; confirming too early makes the confirmation fail.
+- **Fallback without a dialog.** For clients without elicitation support `login` returns `waiting_for_approval` at
+  once. The assistant asks you to approve the push, and after you have said so it calls `confirm_login`. An open login
+  expires after five minutes. The API documentation names no way to ask whether the push was approved, so the server
+  does not poll; confirming too early makes the confirmation fail.
 - **Clients that decline without asking.** Some clients declare elicitation but decline or cancel the dialog within
   milliseconds without showing it (Claude Code 2.1.296). An answer faster than one second cannot come from a person
-  who read the dialog, so the server treats it like a missing dialog and uses the approval window. A decline after
+  who read the dialog, so the server treats it like a missing dialog and waits for `confirm_login`. A decline after
   that, or a form submitted without ticking *Freigegeben*, stops the login.
 - **The TAN never reaches the model.** The dialog is between client and user; the model only sees the tool result.
 - **Push is requested explicitly.** The challenge request asks for `P_TAN_PUSH`, and the confirmation omits the
@@ -54,9 +55,19 @@ sequenceDiagram
 
 comdirect locks the online banking access after five TAN challenges without a confirmed TAN in between. A model
 that calls `login` again and again (e.g. because the user does not approve) could trigger that. The server
-therefore counts unconfirmed challenges and refuses new logins after three; a confirmed login resets the count.
-Because comdirect's counter is only reset by a confirmed TAN, the user has to log in once on comdirect.de and
-restart the server to continue.
+therefore counts unconfirmed challenges and refuses new logins after three. comdirect also locks the access after
+three wrong TANs. It is not documented whether confirming a push that was not approved counts as one, so the server
+stops after two failed confirmations. A confirmed login resets both counters.
+
+MCP clients start a new server process for every session, so the counters are kept on disk
+(`~/.local/state/comdirect-mcp/login.json`, see `COMDIRECT_MCP_LOGIN_STATE`). The file holds two numbers and a flag, no
+credentials or account data. If it cannot be read or written, the server refuses to log in instead of guessing.
+
+Because comdirect's counter is only reset by a confirmed TAN, the user has to log in once on comdirect.de and then run
+`comdirect-mcp reset-login-limit` to continue. No tool can do this, so the model cannot lift the block.
+
+If comdirect rejects the credentials, no further login is started until `comdirect-mcp configure` stores new ones:
+repeated wrong PINs lock the access as well.
 
 ## Why only photoTAN Push
 

@@ -30,7 +30,7 @@ async def test_all_tools_through_stdio_with_fake_bank(mode):
     )
     async with Client(command, mode=mode, elicitation_callback=approve) as client:
         tools = {tool.name for tool in (await client.list_tools()).tools}
-        assert len(tools) == 20
+        assert len(tools) == 21
         assert (await client.call_tool("list_accounts")).is_error
         assert not (await client.call_tool("login")).is_error
         assert approvals == 1

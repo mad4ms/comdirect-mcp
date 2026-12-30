@@ -4,6 +4,8 @@ from keyring.errors import NoKeyringError
 
 from comdirect_mcp import cli
 from comdirect_mcp.credentials import CREDENTIAL_VARS, KEYRING_SERVICE, MissingCredentialsError, load_credentials
+from comdirect_mcp.exceptions import LoginBlockedError
+from comdirect_mcp.login_guard import LoginGuard
 
 
 @pytest.fixture
@@ -94,3 +96,29 @@ def test_dotenv_in_working_directory_is_not_read_implicitly(clean):
 
     with pytest.raises(MissingCredentialsError):
         load_credentials()
+
+
+def test_reset_login_limit_asks_first(monkeypatch, login_state_file):
+    guard = LoginGuard()
+    for _ in range(3):
+        guard.challenge_requested()
+    monkeypatch.setattr("builtins.input", lambda prompt: "no")
+    assert cli.reset_login_limit() == 1
+    with pytest.raises(LoginBlockedError):
+        guard.check()
+    monkeypatch.setattr("builtins.input", lambda prompt: "yes")
+    assert cli.reset_login_limit() == 0
+    guard.check()
+
+
+def test_configure_clears_the_rejected_flag_only_for_new_values(clean, monkeypatch):
+    guard = LoginGuard()
+    guard.credentials_rejected()
+    monkeypatch.setattr("builtins.input", lambda prompt: "")
+    monkeypatch.setattr(cli, "getpass", lambda prompt: "")
+    cli.configure()
+    with pytest.raises(LoginBlockedError):
+        guard.check()
+    monkeypatch.setattr(cli, "getpass", lambda prompt: "new")
+    cli.configure()
+    guard.check()

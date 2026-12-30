@@ -66,7 +66,8 @@ from .document_text import (
     snippets,
 )
 from .domain.models import Document, Transaction
-from .exceptions import AuthenticationError, ChallengeStateUnknownError, ComdirectError
+from .exceptions import AuthenticationError, ChallengeStateUnknownError, ComdirectError, CredentialsRejectedError
+from .login_guard import LoginGuard
 from .performance import PerformanceSummary, summarize_performance
 from .views import (
     AccountView,
@@ -113,18 +114,11 @@ logger = logging.getLogger(__name__)
 # A started 2FA challenge is reused across MRTR retry rounds until it is confirmed or this old.
 PENDING_LOGIN_TTL = 300
 
-# comdirect locks the online access after 5 TAN challenges without a confirmed TAN in between (API docs 2.3).
-# The server stops starting challenges well before that.
-MAX_UNCONFIRMED_CHALLENGES = 3
-
-# Seconds to wait for the push TAN approval when the client cannot show an elicitation form.
-PUSH_TAN_FALLBACK_WAIT = int(os.environ.get("COMDIRECT_MCP_PUSH_TAN_WAIT", "30"))
-
 # For clients that declare elicitation but decline it without showing the dialog.
 SKIP_ELICITATION = os.environ.get("COMDIRECT_MCP_SKIP_ELICITATION", "").lower() in ("1", "true", "yes")
 
-# A decline or cancel faster than this came from the client, not from a person who read the dialog: the server
-# then waits for the push TAN approval as if the client had no dialog (seen with Claude Code 2.1.296).
+# A decline or cancel faster than this came from the client, not from a person who read the dialog: the user
+# then confirms in the chat (`confirm_login`) as if the client had no dialog (seen with Claude Code 2.1.296).
 INSTANT_ANSWER_SECONDS = 1.0
 
 # Upper bound of transactions summarize_transactions reads per call, and its progress interval.
@@ -171,7 +165,7 @@ class _ServerState:
         self._lock = threading.Lock()
         self._client: ComdirectClient | DemoComdirectClient | None = None
         self._pending: _PendingLogin | None = None
-        self._unconfirmed_challenges = 0
+        self._guard = LoginGuard()
         self._document_mime_types: dict[str, str] = {}
 
     def logged_in_client(self) -> ComdirectClient | DemoComdirectClient:
@@ -190,13 +184,9 @@ class _ServerState:
                 return self._pending.challenge
 
             self._pending = None
-            if self._unconfirmed_challenges >= MAX_UNCONFIRMED_CHALLENGES:
-                raise ToolError(
-                    f"{self._unconfirmed_challenges} TAN challenges were started without a confirmed TAN. comdirect "
-                    "locks the online banking access after 5, so this server starts no further logins. Ask the user "
-                    "to log in once on comdirect.de with a TAN (this resets comdirect's counter) and then to restart "
-                    "the MCP server."
-                )
+            if not DEMO_MODE:
+                with _comdirect_errors():
+                    self._guard.check()
             if self._client is None:
                 self._client = (
                     DemoComdirectClient()
@@ -204,15 +194,7 @@ class _ServerState:
                     else ComdirectClient(credentials=_load_credentials(), cache_ttl=CACHE_TTL)
                 )
             with _comdirect_errors():
-                try:
-                    challenge = self._client.start_login(tan_type="P_TAN_PUSH")
-                except ChallengeStateUnknownError as e:
-                    self._unconfirmed_challenges += 1  # comdirect may have counted it
-                    raise ToolError(
-                        f"{e} Ask the user before calling `login` again; do not retry automatically."
-                    ) from e
-            self._unconfirmed_challenges += 1
-            logger.info("login: started challenge typ=%s, %s unconfirmed", challenge.typ, self._unconfirmed_challenges)
+                challenge = self._start_challenge(self._client)
             if challenge.typ != "P_TAN_PUSH":
                 raise ToolError(
                     f"comdirect offered TAN method {challenge.typ} instead of photoTAN push. The MCP server "
@@ -222,14 +204,49 @@ class _ServerState:
             self._pending = _PendingLogin(challenge, time.monotonic())
             return challenge
 
+    def _start_challenge(self, client: ComdirectClient | DemoComdirectClient) -> TanChallenge:
+        """Counts the challenge before it is requested, so a crash or timeout cannot hide it."""
+        if DEMO_MODE:
+            return client.start_login(tan_type="P_TAN_PUSH")
+        self._guard.challenge_requested()
+        try:
+            challenge = client.start_login(tan_type="P_TAN_PUSH")
+        except ChallengeStateUnknownError as e:
+            raise ToolError(f"{e} Ask the user before calling `login` again; do not retry automatically.") from e
+        except CredentialsRejectedError as e:
+            self._client = None  # reads the credentials again after the user has corrected them
+            self._guard.challenge_not_started()
+            self._guard.credentials_rejected()
+            raise ToolError(
+                f"{e}. comdirect rejected the credentials. Do not retry: repeated wrong PINs lock the access. Ask the "
+                "user to run `comdirect-mcp configure` in a terminal."
+            ) from e
+        except AuthenticationError:
+            self._guard.challenge_not_started()
+            raise
+        logger.info("login: started challenge typ=%s", challenge.typ)
+        return challenge
+
     def complete_login(self) -> None:
         with self._lock:
             pending, self._pending = self._pending, None
-            if pending is None or self._client is None:
-                raise ToolError("No login in progress. Call `login` again.")
+            if pending is None or self._client is None or time.monotonic() - pending.started_at >= PENDING_LOGIN_TTL:
+                raise ToolError(
+                    "No login is waiting for approval, or it has expired. Ask the user before calling `login` again."
+                )
             with _comdirect_errors():
-                self._client.complete_login(pending.challenge)
-            self._unconfirmed_challenges = 0
+                if DEMO_MODE:
+                    self._client.complete_login(pending.challenge)
+                    return
+                try:
+                    self._client.complete_login(pending.challenge)
+                except AuthenticationError as e:
+                    self._guard.confirmation_failed()
+                    raise ToolError(
+                        f"{e}. The push was probably not approved in the photoTAN app. This login has ended. "
+                        "Ask the user before calling `login` again; do not retry automatically."
+                    ) from e
+                self._guard.reset()
             logger.info("login: TAN confirmed, session active")
 
     def mark_asked(self) -> None:
@@ -247,7 +264,7 @@ class _ServerState:
     def abort_login(self) -> None:
         with self._lock:
             self._pending = None
-            logger.info("login: aborted, %s unconfirmed challenges", self._unconfirmed_challenges)
+            logger.info("login: aborted")
 
     def logout(self) -> None:
         with self._lock:
@@ -327,6 +344,7 @@ mcp = MCPServer(
         "wealth overview, portfolio allocation, security metadata, order book and postbox documents. "
         "Order tools only read existing orders; they cannot place or change orders. "
         "Call `login` before any other tool; it asks the user to approve the login in the comdirect photoTAN app. "
+        "If `login` returns `waiting_for_approval`, wait for the user's confirmation, then call `confirm_login`. "
         "Never call `login` again on your own after it failed. If a tool reports that the session is invalid, "
         "call `logout`, then `login`. "
         "For totals, cash flow or spending per month, counterparty, type or category use `summarize_transactions` "
@@ -385,7 +403,15 @@ def _data_tool[F: Callable[..., Any]](title: str, annotations: ToolAnnotations =
 
 
 class LoginResult(BaseModel):
-    status: Literal["logged_in", "logged_out"]
+    status: Literal["logged_in", "logged_out", "waiting_for_approval"]
+    next: str | None = optional("What to do now")
+
+
+LOGIN_WAITING = LoginResult(
+    status="waiting_for_approval",
+    next="Ask the user to approve the push in the comdirect photoTAN app and to tell you when it is done. Stop here "
+    "and wait for the answer. Only after the user has confirmed the approval call `confirm_login`, once.",
+)
 
 
 class PushTanConfirmation(BaseModel):
@@ -486,17 +512,17 @@ def _log_login_round(ctx: Context) -> None:
         logger.info("login answer %s: %s", key, answer.model_dump(mode="json", exclude_none=True))
 
 
+def _has_dialog(ctx: Context) -> bool:
+    return not SKIP_ELICITATION and _supports_form_elicitation(ctx)
+
+
 async def _push_tan_approval(
     challenge: Annotated[TanChallenge, Resolve(_tan_challenge)],
     ctx: Context,
 ) -> Elicit[PushTanConfirmation] | PushTanConfirmation:
-    """Asks the user to confirm the push TAN; without a usable dialog the user gets a fixed approval window."""
+    """Asks the user to confirm the push TAN; without a usable dialog `login` hands over to `confirm_login`."""
     _log_login_round(ctx)
-    if DEMO_MODE:
-        return PushTanConfirmation()
-    if SKIP_ELICITATION or not _supports_form_elicitation(ctx):
-        logger.warning("No confirmation dialog; waiting %ss for the push TAN approval", PUSH_TAN_FALLBACK_WAIT)
-        await anyio.sleep(PUSH_TAN_FALLBACK_WAIT)
+    if DEMO_MODE or not _has_dialog(ctx):
         return PushTanConfirmation()
     _state.mark_asked()
     return Elicit(
@@ -527,24 +553,43 @@ def _login_not_approved_message(approval: ElicitationResult[PushTanConfirmation]
 )
 def login(
     approval: Annotated[ElicitationResult[PushTanConfirmation], Resolve(_push_tan_approval)],
+    ctx: Context,
 ) -> LoginResult:
-    """Starts a new comdirect session. Sends a push TAN to the user's photoTAN app and waits for approval."""
+    """
+    Starts a new comdirect session: sends a push TAN to the user's photoTAN app. If the result is
+    `waiting_for_approval`, ask the user to approve it and call `confirm_login` after they said so.
+    """
     logger.info("login outcome: %s", approval.model_dump(mode="json"))
+    if not DEMO_MODE and not _has_dialog(ctx):
+        logger.info("login: no confirmation dialog, waiting for confirm_login")
+        return LOGIN_WAITING
     answered_after = _state.seconds_since_asked()
     if not isinstance(approval, AcceptedElicitation) and answered_after is not None:
         if answered_after < INSTANT_ANSWER_SECONDS:
             logger.warning(
-                "Client answered %s after %.3fs without showing the dialog; waiting %ss for the push TAN approval",
+                "Client answered %s after %.3fs without showing the dialog; waiting for confirm_login",
                 approval.action,
                 answered_after,
-                PUSH_TAN_FALLBACK_WAIT,
             )
-            time.sleep(max(0.0, PUSH_TAN_FALLBACK_WAIT - answered_after))
-            _state.complete_login()
-            return LoginResult(status="logged_in")
+            return LOGIN_WAITING
     if not isinstance(approval, AcceptedElicitation) or not approval.data.approved:
         _state.abort_login()
         raise ToolError(_login_not_approved_message(approval))
+    _state.complete_login()
+    return LoginResult(status="logged_in")
+
+
+@mcp.tool(
+    title="Anmeldung abschließen",
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True
+    ),
+)
+def confirm_login() -> LoginResult:
+    """
+    Completes a login that is `waiting_for_approval`. Call it only after the user has said that they approved the
+    push in the photoTAN app: confirming too early fails, ends the login and counts towards comdirect's lock.
+    """
     _state.complete_login()
     return LoginResult(status="logged_in")
 

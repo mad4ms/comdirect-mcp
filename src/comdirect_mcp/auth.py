@@ -1,6 +1,7 @@
 import base64
 import json
 import logging
+import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -8,7 +9,7 @@ from typing import Any
 
 import requests
 
-from .exceptions import AuthenticationError, ChallengeStateUnknownError, TanError
+from .exceptions import AuthenticationError, ChallengeStateUnknownError, CredentialsRejectedError, TanError
 from .gate import GatedSession
 from .utils import request_id
 
@@ -166,7 +167,12 @@ class Authenticator:
             data=payload,
         )
 
-        self._handle_error(response, "Primary OAuth failed")
+        try:
+            self._handle_error(response, "Primary OAuth failed")
+        except AuthenticationError as e:
+            if response.status_code in (400, 401) and re.search(r"\((invalid_grant|invalid_client)\)$", str(e)):
+                raise CredentialsRejectedError(str(e)) from e
+            raise
         return response.json()["access_token"]
 
     def _create_session(self, token: str) -> str:

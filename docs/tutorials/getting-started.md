@@ -71,7 +71,7 @@ Ask your assistant:
 1. The assistant calls the `login` tool. Your phone receives a photoTAN push notification.
 2. Approve the login in the photoTAN app.
 3. Your client shows a dialog *"comdirect: Bitte die Anmeldung in der photoTAN-App freigeben ..."*. Confirm it.
-   Some clients, e.g. Claude Code, show no dialog; the server then waits 30 seconds for your approval in the app.
+   Some clients, e.g. Claude Code, show no dialog; tell the assistant when you have approved the push.
 4. The assistant lists your accounts.
 
 Now try:

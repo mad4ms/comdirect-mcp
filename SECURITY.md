@@ -21,7 +21,7 @@ Only the latest release is supported with fixes.
 | Session activation | Requires the push TAN to be approved in the photoTAN app (2FA). The TAN never passes through the language model |
 | Money | The server uses read-only endpoints only, enforced by an HTTP allowlist (`gate.py`) below the tools. There is no tool that can place orders or transfer money |
 | Access tokens | Kept in memory only; refreshed automatically. On `logout` and server shutdown the session is revoked at comdirect: it cannot be extended, the last access token expires within 10 minutes |
-| Online banking access | Logins stop after three unconfirmed TAN challenges, before comdirect locks the access at five |
+| Online banking access | Logins stop after three unconfirmed TAN challenges (comdirect locks at five), two failed confirmations or rejected credentials. The counters survive restarts and only the user can reset them |
 
 ## Known risks when used with AI assistants
 

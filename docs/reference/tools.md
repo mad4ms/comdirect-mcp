@@ -9,6 +9,7 @@ as `null`. Errors are returned as tool results with `isError: true` and a messag
 | Tool | Title | Annotations |
 | --- | --- | --- |
 | [`login`](#login) | Anmelden | `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`, `openWorldHint: true` |
+| [`confirm_login`](#confirm_login) | Anmeldung abschließen | same as `login` |
 | [`logout`](#logout) | Abmelden | `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: true` |
 | [`read_document`](#read_document) | Dokument lesen | `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: true` |
 | [`search_documents`](#search_documents) | Dokumente durchsuchen | same as `read_document` |
@@ -38,8 +39,17 @@ Starts a new session: comdirect sends a push TAN to the photoTAN app, the client
 approval (elicitation). See [Login and sessions](../explanation/login-and-sessions.md).
 
 - Arguments: none
-- Result: `status`: `"logged_in"`
+- Result: `status`: `"logged_in"`, or `"waiting_for_approval"` with `next` if the client shows no dialog; then
+  [`confirm_login`](#confirm_login) completes the login. Calling `login` again meanwhile sends no second push.
 - An already active session is rejected before any new push TAN. Call `logout` before starting another login.
+
+## confirm_login
+
+Completes a login that is `waiting_for_approval`, after the user has said that they approved the push. Works once and
+within five minutes; a failed confirmation ends the login.
+
+- Arguments: none
+- Result: `status`: `"logged_in"`
 
 ## logout
 

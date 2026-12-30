@@ -6,8 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Breaking
+
+- Clients without a login dialog no longer wait 30 seconds: `login` returns `waiting_for_approval`, and the new tool
+  `confirm_login` completes the login after the user has said that they approved the push. `COMDIRECT_MCP_PUSH_TAN_WAIT`
+  is gone.
+
 ### Added
 
+- `comdirect-mcp reset-login-limit` allows logins again after the server stopped them.
 - Demo mode (`comdirect-mcp --demo` or `COMDIRECT_MCP_DEMO=1`): every tool, resource and prompt works with
   realistic, invented data of a fictitious customer - accounts, six months of transactions with subscriptions and
   standing orders, a depot with order book, and postbox PDFs. No credentials, no TAN, no network. For demo videos
@@ -39,6 +46,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Security
 
+- The count of unconfirmed TAN challenges is kept on disk. In memory it started at zero with every server process, so
+  several client sessions could reach comdirect's lock. The server also stops after two failed confirmations and after
+  rejected credentials.
 - An HTTP allowlist (`gate.py`) blocks every request that is not a login or read operation, and redirects are not
   followed.
 - IBANs inside payment texts and document texts are masked; `COMDIRECT_MCP_UNMASK_IBANS` turns this off as well.

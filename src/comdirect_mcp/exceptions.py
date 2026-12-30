@@ -10,6 +10,14 @@ class TanError(AuthenticationError):
     pass
 
 
+class CredentialsRejectedError(AuthenticationError):
+    """comdirect rejected the client id, client secret, Zugangsnummer or PIN."""
+
+
+class LoginBlockedError(ComdirectError):
+    """The server refuses another login, because it could lock the online access (see login_guard.py)."""
+
+
 class ChallengeStateUnknownError(AuthenticationError):
     """The connection failed while a TAN challenge was requested; comdirect may have started and counted it."""
 

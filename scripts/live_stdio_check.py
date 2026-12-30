@@ -24,6 +24,7 @@ ROOT = str(Path(__file__).resolve().parent.parent)
 COMMAND = ROOT + "/.venv/bin/comdirect-mcp"
 EXPECTED = {
     "login",
+    "confirm_login",
     "logout",
     "list_accounts",
     "list_transactions",
@@ -44,7 +45,7 @@ EXPECTED = {
     "list_investment_income",
     "summarize_depot_performance",
 }
-READS = EXPECTED - {"login", "logout", "read_document", "search_documents"}
+READS = EXPECTED - {"login", "confirm_login", "logout", "read_document", "search_documents"}
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--server-command", default=COMMAND, help="Installed comdirect-mcp executable to test")
 parser.add_argument(
@@ -769,7 +770,7 @@ async def live():
                         flush=True,
                     )
                 await invoke(client, "list_accounts")
-                check("all data tools before logout exercised", calls == EXPECTED - {"logout"})
+                check("all data tools before logout exercised", calls == EXPECTED - {"logout", "confirm_login"})
             finally:
                 await invoke(client, "logout")
                 result = await invoke(client, "list_accounts", error=True)
@@ -781,7 +782,7 @@ async def live():
                 )
                 await invoke(client, "logout")
                 if logged_in:
-                    check("logout: all tools exercised", calls == EXPECTED)
+                    check("logout: all tools exercised", calls == EXPECTED - {"confirm_login"})
                 else:
                     print("SKIP data-tool coverage: login did not complete", flush=True)
     print("RESULT failures=" + str(failures), flush=True)

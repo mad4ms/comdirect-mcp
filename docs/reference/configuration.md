@@ -9,6 +9,7 @@
 | `comdirect-mcp --demo`, `comdirect-mcp serve --demo` | Runs the server with synthetic demo data: no credentials, no keychain, no TAN, no network (sets `COMDIRECT_MCP_DEMO=1`) |
 | `comdirect-mcp configure` | Stores the credentials in the OS keychain (prompts; Enter keeps a stored value) |
 | `comdirect-mcp configure --delete` | Removes the stored credentials from the keychain |
+| `comdirect-mcp reset-login-limit` | Allows logins again after the server stopped them; asks whether a TAN was confirmed on comdirect.de first |
 | `comdirect-mcp --version` | Prints the version |
 | `python -m comdirect_mcp [...]` | Same as `comdirect-mcp [...]` |
 
@@ -33,8 +34,8 @@ Environment variables, read when the server starts:
 | Variable | Default | Description |
 | --- | --- | --- |
 | `COMDIRECT_MCP_DEMO` | unset | `true`, `1` or `yes` serves synthetic data of a fictitious customer instead of a comdirect account: `login` succeeds without TAN, credentials and keychain are not read, built-in sample category rules replace the local rules file |
-| `COMDIRECT_MCP_PUSH_TAN_WAIT` | `30` | Seconds to wait for the push TAN approval when the client cannot show a confirmation dialog |
-| `COMDIRECT_MCP_SKIP_ELICITATION` | unset | `1`: do not show the confirmation dialog, wait `COMDIRECT_MCP_PUSH_TAN_WAIT` seconds for the approval in the app instead. Rarely needed: a decline within one second is already treated as a client that did not show the dialog |
+| `COMDIRECT_MCP_LOGIN_STATE` | `$XDG_STATE_HOME/comdirect-mcp/login.json`, else `~/.local/state/comdirect-mcp/login.json` | File with the login counters that protect against locking the online access; no credentials or account data |
+| `COMDIRECT_MCP_SKIP_ELICITATION` | unset | `1`: do not show the confirmation dialog, complete the login with `confirm_login` instead. Rarely needed: a decline within one second is already treated as a client that did not show the dialog |
 | `COMDIRECT_MCP_LOG_FILE` | unset (stderr) | File the server appends its log to; useful when the client hides stderr |
 | `COMDIRECT_MCP_LOG_LEVEL` | `INFO` | Log level of the server; the MCP SDK never logs below `INFO`, since its debug output contains account data |
 | `COMDIRECT_MCP_UNMASK_IBANS` | unset | `true`, `1` or `yes` returns IBANs and account numbers unmasked; otherwise they are masked (`DE**...3000`, `...7890`), IBANs also inside payment and document texts |
