@@ -33,6 +33,10 @@ CASES: list[tuple[str, set[str]]] = [
     ("Was steht in meinem letzten Kontoauszug?", {"list_documents"}),
     ("Welche Abos und Verträge bezahle ich jeden Monat?", {"find_recurring_payments"}),
     ("Ist irgendein Abo in letzter Zeit teurer geworden?", {"find_recurring_payments"}),
+    ("Wann habe ich zuletzt etwas an die Stadtwerke gezahlt?", {"list_accounts"}),
+    ("Wie viel Dividende habe ich in den letzten Monaten bekommen?", {"list_investment_income"}),
+    ("Wie viel Gewinn habe ich dieses Jahr mit Verkäufen gemacht?", {"list_depots"}),
+    ("In welchem Steuerdokument steht etwas zur Vorabpauschale?", {"search_documents", "list_documents"}),
 ]
 
 parser = argparse.ArgumentParser(description=__doc__)

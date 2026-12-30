@@ -208,6 +208,13 @@ async def test_every_tool_resource_and_prompt_in_demo_mode(demo, mode):
         names = {p["counterparty"] for p in recurring["payments"]}
         assert {"Netflix International B.V.", "Spotify AB", "Disney Plus"} <= names
 
+        assert "Spotify AB" in {
+            tx["counterparty"]
+            for tx in (await call("list_transactions", {"account_id": giro, "search": "spotify"}))["transactions"]
+        }
+        income = await call("list_investment_income")
+        assert "dividend" in {total["kind"] for total in income["totals"]}
+
         cards = await call("list_cards")
         assert cards["cards"][0]["type_name"] == "Visa-Karte (Demo)"
         depot = (await call("list_depots"))["depots"][0]["id"]
@@ -217,6 +224,8 @@ async def test_every_tool_resource_and_prompt_in_demo_mode(demo, mode):
         await call("list_depot_transactions", {"depot_id": depot, "isin": "IE00B4L5Y983", "verbose": True})
         portfolio = await call("summarize_portfolio", {"depot_id": depot})
         assert portfolio["currencies"][0]["positions"][0]["isin"] == "IE00B4L5Y983"
+        performance = await call("summarize_depot_performance", {"depot_id": depot})
+        assert performance["return_unavailable"]  # the demo movements cover one year only
         wealth = await call("get_wealth_overview", {"verbose": True})
         assert wealth["products_complete"] is True
         instrument = await call(
@@ -233,6 +242,8 @@ async def test_every_tool_resource_and_prompt_in_demo_mode(demo, mode):
         assert all(d["name"].endswith("(Demo)") for d in documents)
         statement = next(d for d in documents if d["name"].startswith("Finanzreport"))
         assert statement["already_read"] is False
+        skipped = await call("search_documents", {"query": HOLDER_NAME, "name_contains": "Finanzreport"})
+        assert skipped["skipped_unread"] >= 1
         text = await call("read_document", {"document_id": statement["document_id"]})
         assert HOLDER_NAME in text["text"] and "notice" in text
         await call("read_document", {"document_id": statement["document_id"], "format": "cover"})

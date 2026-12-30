@@ -40,8 +40,11 @@ EXPECTED = {
     "list_orders",
     "get_order",
     "read_document",
+    "search_documents",
+    "list_investment_income",
+    "summarize_depot_performance",
 }
-READS = EXPECTED - {"login", "logout", "read_document"}
+READS = EXPECTED - {"login", "logout", "read_document", "search_documents"}
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--server-command", default=COMMAND, help="Installed comdirect-mcp executable to test")
 parser.add_argument(
@@ -221,6 +224,9 @@ async def offline():
                     ("summarize_transactions", {"account_id": "synthetic", "min_booking_date": "2026-01-01"}),
                     ("summarize_transactions", {"min_booking_date": "2026-01-01"}),
                     ("find_recurring_payments", {}),
+                    ("list_investment_income", {}),
+                    ("summarize_depot_performance", {"depot_id": "synthetic"}),
+                    ("search_documents", {"query": "synthetic"}),
                     ("list_cards", {}),
                     ("list_depots", {}),
                     ("get_depot_positions", {"depot_id": "synthetic"}),
@@ -626,6 +632,18 @@ async def live():
                                             # each weight is rounded to 0.01
                                             <= Decimal("0.005") * (len(group["positions"]) + 1),
                                         )
+                            performance = await invoke(
+                                client, "summarize_depot_performance", {"depot_id": depot["id"]}
+                            )
+                            if performance:
+                                check(
+                                    "performance: either a return or a reason",
+                                    ("return_percent" in performance) != ("return_unavailable" in performance),
+                                )
+                                check(
+                                    "performance: sales without gain name the problem",
+                                    all(("gain" in s) != ("problem" in s) for s in performance["sales"]),
+                                )
                             check(
                                 "positions: no unresolved special units",
                                 all(
@@ -640,6 +658,17 @@ async def live():
                                 + str(sum("instrument_name" not in p for p in positions["positions"])),
                                 flush=True,
                             )
+                income = await invoke(client, "list_investment_income")
+                if income:
+                    check(
+                        "income: only money in, totals match the count",
+                        all(Decimal(p["amount"]) > 0 for p in income["payments"])
+                        and sum(t["count"] for t in income["totals"]) == income["count"],
+                    )
+                # Dated in the future, so no document is opened: the call must not mark anything as read.
+                nothing = await invoke(client, "search_documents", {"query": "synthetic", "min_date": "2999-01-01"})
+                if nothing:
+                    check("document search: filter applied before opening", nothing["searched"] == 0)
                 docs = await invoke(client, "list_documents", {"limit": 10})
                 next_docs = await invoke(client, "list_documents", {"offset": 10, "limit": 1})
                 if docs and next_docs:

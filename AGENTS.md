@@ -15,6 +15,8 @@ src/comdirect_mcp/credentials.py  credential lookup: environment -> OS keychain 
 src/comdirect_mcp/client.py     ComdirectClient: API calls, token refresh (thread-safe)
 src/comdirect_mcp/demo.py       DemoComdirectClient: synthetic data for `--demo`, same interface
 src/comdirect_mcp/auth.py       OAuth + session + 2FA (start/complete/refresh)
+src/comdirect_mcp/gate.py       allowlist and timeout for every HTTP request
+src/comdirect_mcp/performance.py  realised gains and return from depot movements
 src/comdirect_mcp/domain/       frozen dataclasses + mappers from generated models
 src/comdirect_mcp/_openapi/     GENERATED vendor code - never edit
 tests/                          unit tests, no network
@@ -46,6 +48,7 @@ Run all four before you report a change as done. Use `uv add` / `uv lock` for de
   account. One attempt, no automatic retries.
 - Never print, log or persist real account data (amounts, IBANs, account/depot ids, names, payment texts,
   documents). Live checks output structure only.
+- New read endpoints need an entry in the allowlist in `gate.py`; never add one that writes or moves money.
 - Never add tools or API calls that move money or write: orders, transfers, document deletion. Annotations must
   stay truthful (`read_document` marks documents as read, so it is not `readOnlyHint`).
 - Never weaken defaults that protect data (IBAN masking, document size limit, untrusted-content instructions).
@@ -66,7 +69,7 @@ Run all four before you report a change as done. Use `uv add` / `uv lock` for de
 - MCP tools return views from `views.py`, not domain models: compact (optional fields via `optional()` are left
   out when null), details behind `verbose`, aggregation on the server. Keep results small - they fill the model's
   context.
-- MCP tools: return pydantic models (structured output), raise `ToolError` with an actionable message
+- MCP tools: register data tools with `_data_tool` (compact JSON text), return pydantic models, raise `ToolError` with an actionable message
   (e.g. "call `login`"), set `ToolAnnotations`. Tool output must validate against its output schema - a
   `None` in a non-optional field makes the client reject the whole result.
 - Data tools never log in implicitly; only the `login` tool triggers 2FA.

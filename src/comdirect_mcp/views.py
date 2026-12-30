@@ -10,13 +10,14 @@ import dataclasses
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import statistics
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from pydantic import BaseModel, Field
 
@@ -64,6 +65,42 @@ def mask_iban(iban: str | None) -> str | None:
     if not iban or not MASK_IBANS or len(iban) < 8:
         return iban
     return f"{iban[:2]}**...{iban[-4:]}"
+
+
+_IBAN_START = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?= ?[A-Z0-9])")
+
+
+def _iban_end(text: str, start: int) -> int | None:
+    """The end of a valid IBAN (ISO 7064 checksum) at `start`, with or without spaces; None if there is none."""
+    compact = ""
+    for end in range(start, len(text)):
+        char = text[end]
+        if char == " ":
+            continue
+        if not (char.isascii() and char.isalnum()) or len(compact) == 34:
+            return None
+        compact += char
+        at_boundary = end + 1 == len(text) or not text[end + 1].isalnum()
+        if len(compact) >= 15 and at_boundary and (compact[:2] != "DE" or len(compact) == 22):
+            if int("".join(str(int(c, 36)) for c in compact[4:] + compact[:4])) % 97 == 1:
+                return end + 1
+    return None
+
+
+def mask_ibans_in_text(text: str | None) -> str | None:
+    """Masks IBANs inside payment texts and documents. Only valid IBANs count, so other references stay readable."""
+    if not text or not MASK_IBANS:
+        return text
+    parts, position = [], 0
+    for match in _IBAN_START.finditer(text):
+        if match.start() < position:
+            continue
+        end = _iban_end(text, match.start())
+        if end is not None:
+            iban = text[match.start() : end].replace(" ", "")
+            parts += [text[position : match.start()], mask_iban(iban) or ""]
+            position = end
+    return "".join(parts) + text[position:]
 
 
 def mask_number(number: str | None) -> str | None:
@@ -155,7 +192,7 @@ def transaction_view(tx: Transaction, verbose: bool = False, own: frozenset[str]
         currency=tx.currency,
         direction=tx.direction if tx.direction in ("in", "out") else None,  # type: ignore[arg-type]
         counterparty=counterparty_name(tx.counterparty),
-        purpose=tx.purpose,
+        purpose=mask_ibans_in_text(tx.purpose),
         type=tx.type,
         pending=True if tx.booking_status == "NOTBOOKED" else None,
         internal=True if is_internal(tx, own) else None,
@@ -174,6 +211,110 @@ def transaction_view(tx: Transaction, verbose: bool = False, own: frozenset[str]
             }
         )
     return view
+
+
+def matches_search(tx: Transaction, search: str) -> bool:
+    """True if the counterparty or the payment reference contains the text, ignoring case and extra spaces."""
+    wanted = " ".join(search.split()).casefold()
+    texts = (tx.counterparty.holder_name if tx.counterparty else None, tx.purpose, tx.via)
+    return any(wanted in " ".join(text.split()).casefold() for text in texts if text)
+
+
+# --------- Interest and dividends ---------
+
+IncomeKind = Literal["dividend", "interest", "unknown"]
+
+_DIVIDEND = re.compile(r"dividend|aussch(?:ü|ue)ttung|ertr(?:ä|ae)gnis|ertragsgutschrift", re.IGNORECASE)
+_INTEREST = re.compile(r"\bzins|habenzins|\bkupon", re.IGNORECASE)
+_INCOME_TYPE = re.compile(r"dividend|interest|zins", re.IGNORECASE)
+
+
+def income_kind(tx: Transaction) -> IncomeKind | None:
+    """Classifies incoming interest and dividends by payment text; None for all other transactions."""
+    if tx.amount is None or tx.amount <= 0:
+        return None
+    text = tx.purpose or ""
+    if _DIVIDEND.search(text):
+        return "dividend"
+    if _INTEREST.search(text):
+        return "interest"
+    # The bank has one type for both ("Zinsen / Dividenden").
+    return "unknown" if tx.type and _INCOME_TYPE.search(tx.type) else None
+
+
+class IncomePayment(BaseModel):
+    booking_date: date | None = optional()
+    kind: IncomeKind = Field(description="From the payment text; unknown = the bank only says interest/dividend")
+    amount: Decimal
+    currency: str
+    counterparty: str | None = optional()
+    purpose: str | None = optional()
+
+
+class IncomeTotal(BaseModel):
+    kind: IncomeKind
+    currency: str
+    amount: Decimal
+    count: int
+
+
+class InvestmentIncome(BaseModel):
+    account_ids: list[str]
+    min_booking_date: date
+    max_booking_date: date
+    totals: list[IncomeTotal]
+    count: int
+    payments: list[IncomePayment] = Field(description="Newest first")
+    payments_truncated: bool = Field(description="True if more payments were found than `limit`")
+    transactions_truncated: bool
+    history_starts: date | None = optional("Only set if the period starts before the 180 days the bank returns")
+
+
+def investment_income(
+    account_ids: list[str],
+    transactions: Iterable[Transaction],
+    min_booking_date: date,
+    max_booking_date: date,
+    limit: int,
+    own: frozenset[str] = frozenset(),
+    transactions_truncated: bool = False,
+    history_starts: date | None = None,
+) -> InvestmentIncome:
+    """Interest and dividends as credited to the accounts, i.e. after any tax the bank withheld."""
+    payments = []
+    totals: dict[tuple[IncomeKind, str], list[Decimal]] = defaultdict(list)
+    for tx in transactions:
+        kind = income_kind(tx)
+        if kind is None or tx.amount is None or is_internal(tx, own):
+            continue
+        if not tx.currency:
+            raise ValueError("A transaction is missing its currency; totals cannot be calculated.")
+        totals[(kind, tx.currency)].append(tx.amount)
+        payments.append(
+            IncomePayment(
+                booking_date=tx.booking_date,
+                kind=kind,
+                amount=tx.amount,
+                currency=tx.currency,
+                counterparty=counterparty_name(tx.counterparty),
+                purpose=mask_ibans_in_text(tx.purpose),
+            )
+        )
+    payments.sort(key=lambda p: p.booking_date or date.max, reverse=True)
+    return InvestmentIncome(
+        account_ids=account_ids,
+        min_booking_date=min_booking_date,
+        max_booking_date=max_booking_date,
+        totals=[
+            IncomeTotal(kind=kind, currency=currency, amount=sum(amounts, Decimal(0)), count=len(amounts))
+            for (kind, currency), amounts in sorted(totals.items())
+        ],
+        count=len(payments),
+        payments=payments[:limit],
+        payments_truncated=len(payments) > limit,
+        transactions_truncated=transactions_truncated,
+        history_starts=history_starts,
+    )
 
 
 # --------- Summaries ---------
@@ -328,6 +469,9 @@ class RecurringPayment(BaseModel):
     yearly_cost: Decimal = Field(description="last_amount times payments per year")
     next_expected: date | None = optional("Only while the payment is still active")
     ended: bool | None = optional("true if the expected next payment is clearly overdue (cancelled?)")
+    kind: Literal["investment", "card_settlement"] | None = optional(
+        "Set for savings plans and credit card settlements: regular, but no subscription and not in the total"
+    )
     type: str | None = optional("e.g. DIRECT_DEBIT, STANDING_ORDER, TRANSFER")
     via: str | None = optional("payment service, e.g. PayPal")
 
@@ -338,7 +482,7 @@ class RecurringPayments(BaseModel):
     min_booking_date: date
     max_booking_date: date
     count: int
-    yearly_cost: Decimal = Field(description="Sum of yearly_cost of the active payments (negative)")
+    yearly_cost: Decimal = Field(description="Sum of the active payments without `kind` (negative)")
     payments: list[RecurringPayment]
     payments_truncated: bool = Field(description="True if more recurring payments were found than `limit`")
     transactions_truncated: bool = Field(description="True if not all transactions in the range were read")
@@ -359,6 +503,99 @@ def _rhythm(intervals: list[int], count: int) -> tuple[Rhythm, int, int] | None:
     return None
 
 
+_Payment = tuple[date, Decimal, Transaction]
+
+
+class _Stream(NamedTuple):
+    """Payments of one subscription, contract or standing order, oldest first."""
+
+    payments: list[_Payment]
+    rhythm: Rhythm
+    per_year: int
+    period: int
+
+
+def _stream(payments: list[_Payment], max_ratio: Decimal = Decimal(2)) -> _Stream | None:
+    """The payments as one recurring payment, or None if the intervals or amounts do not fit."""
+    if len(payments) < 2:
+        return None
+    dates = [payment[0] for payment in payments]
+    found = _rhythm([(b - a).days for a, b in zip(dates, dates[1:], strict=False)], len(dates))
+    if found is None:
+        return None
+    # Subscriptions keep their price apart from changes; weekly payments must be stable to exclude shopping.
+    amounts = [abs(payment[1]) for payment in payments]
+    if max(amounts) > min(amounts) * (min(max_ratio, Decimal("1.2")) if found[0] == "weekly" else max_ratio):
+        return None
+    return _Stream(payments, *found)
+
+
+def _streams_by_amount(payments: list[_Payment]) -> list[_Stream]:
+    """
+    Separates several payments to one counterparty by amount, e.g. two subscriptions or a subscription and single
+    purchases. Stricter than `_stream` alone, since equal amounts also occur by chance: at least three payments of
+    the same amount, and every interval has to fit.
+    """
+    by_amount: dict[Decimal, list[_Payment]] = defaultdict(list)
+    for payment in payments:
+        by_amount[payment[1]].append(payment)
+    streams: list[_Stream] = []
+    for same in by_amount.values():
+        stream = _stream(same) if len(same) >= 3 else None
+        if stream is None:
+            continue
+        shortest, longest = next((low, high) for name, low, high, _, _ in _RHYTHMS if name == stream.rhythm)
+        dates = [payment[0] for payment in same]
+        if all(shortest <= (b - a).days <= longest for a, b in zip(dates, dates[1:], strict=False)):
+            streams.append(stream)
+    # A price change shows as one amount ending where the next begins.
+    streams.sort(key=lambda s: s.payments[0][0])
+    merged: list[_Stream] = []
+    for stream in streams:
+        for index, earlier in enumerate(merged):
+            joined = (
+                _stream(earlier.payments + stream.payments)
+                if earlier.rhythm == stream.rhythm and earlier.payments[-1][0] < stream.payments[0][0]
+                else None
+            )
+            if joined and joined.rhythm == stream.rhythm:
+                merged[index] = joined
+                break
+        else:
+            merged.append(stream)
+    return merged
+
+
+def _separate(payments: list[_Payment]) -> list[_Stream]:
+    whole = _stream(payments)
+    return [whole] if whole else _streams_by_amount(payments)
+
+
+def _recurring_streams(payments: list[_Payment]) -> list[_Stream]:
+    """The recurring payments among all payments to one counterparty."""
+    by_mandate: dict[str | None, list[_Payment]] = defaultdict(list)
+    for payment in payments:
+        by_mandate[payment[2].direct_debit_mandate_id].append(payment)
+    if len(by_mandate) > 1:
+        groups = sorted(by_mandate.values(), key=lambda group: group[0][0])
+        # A new mandate that follows the old one continues the same contract; parallel mandates are different ones.
+        parallel = any(a[-1][0] >= b[0][0] for a, b in zip(groups, groups[1:], strict=False))
+        if parallel:
+            return [stream for group in groups for stream in _separate(group)]
+    return _separate(payments)
+
+
+_CARD = r"(?:visa|master ?card|kreditkarten?)"
+_CARD_SETTLEMENT = re.compile(rf"{_CARD}.*(?:abrechnung|ausgleich)|(?:abrechnung|ausgleich).*{_CARD}", re.IGNORECASE)
+
+
+def _recurring_kind(tx: Transaction) -> Literal["investment", "card_settlement"] | None:
+    text = " ".join(filter(None, (tx.counterparty.holder_name if tx.counterparty else None, tx.purpose)))
+    if (tx.type or "").upper() == "SECURITIES" or re.search(r"sparplan", f"{tx.type} {text}", re.IGNORECASE):
+        return "investment"
+    return "card_settlement" if _CARD_SETTLEMENT.search(text) else None
+
+
 def find_recurring(
     account_ids: list[str],
     transactions: Iterable[Transaction],
@@ -372,9 +609,10 @@ def find_recurring(
     """
     Outgoing payments to the same counterparty at regular intervals (weekly to yearly), without transfers between
     own accounts. Amounts may vary by a factor of 2 at most (weekly: 20 %), so shopping and fuel are not reported.
+    Several contracts with one counterparty are separated by direct debit mandate, otherwise by amount.
     Raises ValueError for mixed currencies.
     """
-    by_counterparty: dict[str, list[tuple[date, Decimal, Transaction]]] = defaultdict(list)
+    by_counterparty: dict[str, list[_Payment]] = defaultdict(list)
     currencies = set()
     for tx in transactions:
         if tx.amount is None or tx.amount >= 0 or tx.booking_date is None or is_internal(tx, own):
@@ -389,38 +627,31 @@ def find_recurring(
 
     payments = []
     for name, payments_to in by_counterparty.items():
-        if len(payments_to) < 2:
-            continue
         payments_to.sort(key=lambda payment: payment[0])
-        dates = [payment[0] for payment in payments_to]
-        amounts = [payment[1] for payment in payments_to]
-        last = payments_to[-1][2]
-        found = _rhythm([(b - a).days for a, b in zip(dates, dates[1:], strict=False)], len(dates))
-        if found is None:
-            continue
-        rhythm, per_year, period = found
-        # Subscriptions keep their price apart from changes; weekly payments must be stable to exclude shopping.
-        if max(map(abs, amounts)) > min(map(abs, amounts)) * (Decimal("1.2") if rhythm == "weekly" else 2):
-            continue
-        previous = next((amount for amount in reversed(amounts) if amount != amounts[-1]), None)
-        next_expected = dates[-1] + timedelta(days=period)
-        ended = next_expected + timedelta(days=period // 2 + 3) < max_booking_date
-        payments.append(
-            RecurringPayment(
-                counterparty=name,
-                rhythm=rhythm,
-                count=len(dates),
-                first_date=dates[0],
-                last_date=dates[-1],
-                last_amount=amounts[-1],
-                previous_amount=previous,
-                yearly_cost=amounts[-1] * per_year,
-                next_expected=None if ended else next_expected,
-                ended=True if ended else None,
-                type=last.type,
-                via=last.via,
+        for stream in _recurring_streams(payments_to):
+            dates = [payment[0] for payment in stream.payments]
+            amounts = [payment[1] for payment in stream.payments]
+            last = stream.payments[-1][2]
+            previous = next((amount for amount in reversed(amounts) if amount != amounts[-1]), None)
+            next_expected = dates[-1] + timedelta(days=stream.period)
+            ended = next_expected + timedelta(days=stream.period // 2 + 3) < max_booking_date
+            payments.append(
+                RecurringPayment(
+                    counterparty=name,
+                    rhythm=stream.rhythm,
+                    count=len(dates),
+                    first_date=dates[0],
+                    last_date=dates[-1],
+                    last_amount=amounts[-1],
+                    previous_amount=previous,
+                    yearly_cost=amounts[-1] * stream.per_year,
+                    next_expected=None if ended else next_expected,
+                    ended=True if ended else None,
+                    kind=_recurring_kind(last),
+                    type=last.type,
+                    via=last.via,
+                )
             )
-        )
     payments.sort(key=lambda p: (bool(p.ended), p.yearly_cost))
     return RecurringPayments(
         account_ids=account_ids,
@@ -428,7 +659,7 @@ def find_recurring(
         min_booking_date=min_booking_date,
         max_booking_date=max_booking_date,
         count=len(payments),
-        yearly_cost=sum((p.yearly_cost for p in payments if not p.ended), Decimal(0)),
+        yearly_cost=sum((p.yearly_cost for p in payments if not p.ended and p.kind is None), Decimal(0)),
         payments=payments[:limit],
         payments_truncated=len(payments) > limit,
         transactions_truncated=transactions_truncated,
@@ -525,8 +756,6 @@ def depot_position_view(value: DepotPosition, verbose: bool = False) -> DepotPos
             "position_id",
             "purchase_value",
             "purchase_value_currency",
-            "profit_loss_purchase_abs",
-            "profit_loss_purchase_rel",
             "profit_loss_prev_day_abs",
             "profit_loss_prev_day_rel",
         ):

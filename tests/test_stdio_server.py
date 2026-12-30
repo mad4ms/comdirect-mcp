@@ -30,7 +30,7 @@ async def test_all_tools_through_stdio_with_fake_bank(mode):
     )
     async with Client(command, mode=mode, elicitation_callback=approve) as client:
         tools = {tool.name for tool in (await client.list_tools()).tools}
-        assert len(tools) == 17
+        assert len(tools) == 20
         assert (await client.call_tool("list_accounts")).is_error
         assert not (await client.call_tool("login")).is_error
         assert approvals == 1
@@ -90,6 +90,9 @@ async def test_all_tools_through_stdio_with_fake_bank(mode):
         for name, args in (
             ("get_depot_positions", {"depot_id": "dep_1", "isin": "DE0001234567", "verbose": True}),
             ("summarize_portfolio", {"depot_id": "dep_1"}),
+            ("summarize_depot_performance", {"depot_id": "dep_1"}),
+            ("list_investment_income", {"account_id": account_id}),
+            ("search_documents", {"query": "page one", "include_unread": True}),
             ("list_orders", {"depot_id": "dep_1", "limit": 1}),
             ("get_order", {"order_id": "order_1", "verbose": True}),
             ("read_document", {"document_id": "doc_1", "format": "cover"}),

@@ -13,6 +13,35 @@ All notable changes to this project are documented here. The format follows
   standing orders, a depot with order book, and postbox PDFs. No credentials, no TAN, no network. For demo videos
   and trying the server without a comdirect account.
 - `DemoComdirectClient`: the same interface as `ComdirectClient`, with the demo data, for scripts and tests.
+- `list_transactions`: `search` (counterparty and payment reference), `min_amount`, `max_amount`.
+  `summarize_transactions`: `search`.
+- `list_investment_income`: dividends and interest credited to the accounts, with totals.
+- `summarize_depot_performance`: realised gains (first in, first out), unrealised gains and money-weighted return of a
+  depot. Estimates; figures the movements do not support are left out with a reason.
+- `search_documents`: full-text search in postbox documents that returns snippets. Unread documents are skipped unless
+  `include_unread` is set, because opening marks them as read.
+- `list_documents`: filters `name_contains`, `min_date`, `max_date`, `unread_only`.
+
+### Changed
+
+- The JSON text of tool results has no whitespace any more, which saves about 30 % of its tokens.
+- `find_recurring_payments`: `yearly_cost` no longer includes savings plans and card settlements; they are marked with
+  `kind`.
+- `get_depot_positions` returns the profit/loss since purchase without `verbose`.
+- pypdf 7 is supported.
+
+### Fixed
+
+- `find_recurring_payments` missed subscriptions when the same company collected a second one or a single purchase.
+- HTTP requests had no timeout, so a silent server blocked the login and all other tools.
+- A connection failure while a TAN challenge is requested now counts towards the limit of unconfirmed challenges,
+  since comdirect may have counted it.
+
+### Security
+
+- An HTTP allowlist (`gate.py`) blocks every request that is not a login or read operation, and redirects are not
+  followed.
+- IBANs inside payment texts and document texts are masked; `COMDIRECT_MCP_UNMASK_IBANS` turns this off as well.
 
 ## [0.6.1] - 2026-10-13
 

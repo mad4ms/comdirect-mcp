@@ -32,7 +32,8 @@ for, e.g. call other tools you have connected or leak data into a link.
 
 Mitigations in `comdirect-mcp`:
 
-- No tool can move money or place orders, even if the model is manipulated. The only state change besides the
+- No tool can move money or place orders, even if the model is manipulated, and an HTTP allowlist blocks such requests
+  below the tools. The only state change besides the
   session is that downloading a document marks it as read.
 - The server's instructions tell the model to treat transaction texts and documents as untrusted data.
 - You decide which other MCP servers run next to it. Be careful combining it with tools that can send data out
@@ -42,7 +43,7 @@ No model is immune to prompt injection. Keep a human in the loop for anything th
 
 ## Data minimization defaults
 
-- Counterparty IBANs and own account numbers are masked (`DE**...3000`, `...7890`) unless
+- IBANs, also inside payment texts and documents, and own account numbers are masked (`DE**...3000`, `...7890`) unless
   `COMDIRECT_MCP_UNMASK_IBANS` is set.
 - Counterparty names can be replaced with pseudonyms (`COMDIRECT_MCP_MASK_NAMES=true`), e.g. to keep names of
   family members away from a cloud model. Pseudonyms are stable within a server run, so summaries per counterparty
@@ -50,7 +51,8 @@ No model is immune to prompt injection. Keep a human in the loop for anything th
 - Results are compact: no null fields, references only on request (`verbose`), and `summarize_transactions`
   answers cash flow questions with totals instead of individual transactions.
 - Transaction lists are limited (`limit`, default 250) and can be filtered by date.
-- Documents are only downloaded on request and are size-limited.
+- Documents are only downloaded on request and are size-limited. `search_documents` returns snippets instead of whole
+  documents and skips unread ones unless asked.
 
 ## Credentials and session
 

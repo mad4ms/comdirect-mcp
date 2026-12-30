@@ -790,3 +790,117 @@ async def test_summary_says_when_the_period_starts_before_the_bank_history(comdi
 
     assert old.structured_content["history_starts"] == available.isoformat()
     assert "history_starts" not in recent.structured_content
+
+
+def _logged_in(comdirect):
+    comdirect.is_logged_in = True
+    mcp_server._state._client = comdirect
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_text_content_is_compact_json_of_the_structured_content(comdirect, mode):
+    import json
+
+    _logged_in(comdirect)
+    comdirect.iter_all_transactions.side_effect = lambda **kwargs: iter([_tx(1), _tx(2)])
+    async with Client(mcp_server.mcp, mode=mode) as client:
+        result = await client.call_tool("list_transactions", {"account_id": "acc_1"})
+        tools = (await client.list_tools()).tools
+    (block,) = result.content
+    assert json.loads(block.text) == result.structured_content
+    assert "\n" not in block.text and '": ' not in block.text
+    assert all(tool.output_schema and tool.description for tool in tools)
+
+
+@pytest.mark.anyio
+async def test_list_transactions_search_and_amounts(comdirect):
+    _logged_in(comdirect)
+    txs = [_tx(1, "-9.99", "Spotify AB"), _tx(2, "-50", "REWE"), _tx(3, "50", "REWE"), _tx(4, "-9.99", "Spotify AB")]
+    comdirect.iter_all_transactions.side_effect = lambda **kwargs: iter(txs)
+
+    async with Client(mcp_server.mcp) as client:
+
+        async def amounts(**args):
+            result = await client.call_tool("list_transactions", {"account_id": "a", **args})
+            assert not result.is_error, result.content
+            return [tx["amount"] for tx in result.structured_content["transactions"]]
+
+        assert await amounts(search="spotify  ab") == ["-9.99", "-9.99"]
+        assert await amounts(search="spotify", limit=1, offset=1) == ["-9.99"]
+        assert await amounts(search="TX 2") == ["-50"]
+        assert await amounts(min_amount=10) == ["-50", "50"]
+        assert await amounts(max_amount="9.99") == ["-9.99", "-9.99"]
+        invalid = await client.call_tool("list_transactions", {"account_id": "a", "min_amount": 5, "max_amount": 1})
+        summary = await client.call_tool(
+            "summarize_transactions", {"account_id": "a", "min_booking_date": "2026-01-01", "search": "rewe"}
+        )
+    assert invalid.is_error
+    assert (summary.structured_content["count"], summary.structured_content["net"]) == (2, "0")
+
+
+@pytest.mark.anyio
+async def test_document_filters_and_search_skip_unread_documents(comdirect):
+    from comdirect_mcp.domain.models import Document
+
+    _logged_in(comdirect)
+    documents = [
+        Document("d1", "Steuerbescheinigung 2025", "2026-02-01", "text/html", False, True),
+        Document("d2", "Steuerbescheinigung 2024", "2025-02-01", "text/html", False, False),
+        Document("d3", "Finanzreport", "2026-03-01", "text/html", False, True),
+        Document("d4", "Steuer Scan", "2026-04-01", "image/png", False, True),
+    ]
+    comdirect.list_documents.side_effect = lambda paging_first, paging_count: documents[
+        paging_first : paging_first + paging_count
+    ]
+    comdirect.download_document.return_value = b"<p>IBAN DE89370400440532013000: Vorab-\npauschale\n 12 EUR</p>"
+
+    async with Client(mcp_server.mcp) as client:
+
+        async def ids(**args):
+            result = await client.call_tool("list_documents", args)
+            return [d["document_id"] for d in result.structured_content["documents"]]
+
+        assert await ids(name_contains="steuer") == ["d1", "d2", "d4"]
+        assert await ids(name_contains="steuer", limit=1, offset=1) == ["d2"]
+        assert await ids(min_date="2026-02-01", max_date="2026-03-01") == ["d1", "d3"]
+        assert await ids(unread_only=True) == ["d2"]
+        comdirect.download_document.assert_not_called()
+
+        found = await client.call_tool("search_documents", {"query": "pauschale 12", "name_contains": "steuer"})
+        assert not found.is_error, found.content
+        data = found.structured_content
+        assert (data["searched"], data["skipped_unread"], data["not_searchable"]) == (1, 1, ["Steuer Scan"])
+        assert [m["document_id"] for m in data["matches"]] == ["d1"]
+        assert "DE**...3000" in data["matches"][0]["snippets"][0] and "untrusted" in data["notice"]
+        comdirect.download_document.assert_called_once_with("d1", "text/html")
+
+        await client.call_tool("search_documents", {"query": "pauschale", "include_unread": True})
+        assert ("d2", "text/html") in [call.args for call in comdirect.download_document.call_args_list]
+
+        documents.extend(documents[:1] * 25)
+        many = await client.call_tool("search_documents", {"query": "pauschale"})
+        assert many.is_error and "at most 20" in many.content[0].text
+
+
+@pytest.mark.anyio
+async def test_connection_errors_are_actionable_tool_errors(comdirect):
+    import urllib3
+
+    _logged_in(comdirect)
+    comdirect.list_depots.side_effect = urllib3.exceptions.ReadTimeoutError(None, "https://secret/path", "timed out")
+    async with Client(mcp_server.mcp) as client:
+        result = await client.call_tool("list_depots", {})
+    assert result.is_error
+    assert "did not answer" in result.content[0].text and "secret" not in result.content[0].text
+
+
+@pytest.mark.anyio
+async def test_uncertain_challenges_count_towards_the_lock(comdirect):
+    from comdirect_mcp.exceptions import ChallengeStateUnknownError
+
+    comdirect.start_login.side_effect = ChallengeStateUnknownError("Connection failed.")
+    async with Client(mcp_server.mcp, elicitation_callback=approve()) as client:
+        for _ in range(mcp_server.MAX_UNCONFIRMED_CHALLENGES + 2):
+            assert (await client.call_tool("login", {})).is_error
+    assert comdirect.start_login.call_count == mcp_server.MAX_UNCONFIRMED_CHALLENGES

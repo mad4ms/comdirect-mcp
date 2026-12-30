@@ -32,7 +32,8 @@ version, not a guarantee that the bank has added no operations since then.
 The previously listed read-operation gaps in this specification baseline are implemented. This does not
 mean every response field is exposed or every response variant has been observed live. Instrument snapshots
 are bank-supplied metadata, not a real-time or historical market-data feed. Cost-indication and quote workflows
-that require POST remain excluded. Portfolio allocation and bounded PDF text are derived MCP features.
+that require POST remain excluded. Portfolio allocation, depot performance, investment income,
+document search and bounded PDF text are derived MCP features.
 
 The April 2020 specification defines card balances but no endpoint for individual card transactions.
 Account settlements/top-ups are not a substitute for a card spending ledger.

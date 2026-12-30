@@ -281,7 +281,7 @@ class TestComdirectApiClient(unittest.TestCase):
 
         # Test call_api
         with patch("comdirect_mcp._openapi.ApiClient.call_api") as mock_super_call:
-            client.call_api("GET", "/test")
+            client.call_api("GET", "https://api.comdirect.de/api/brokerage/clients/user/v3/depots")
 
             # Check args passed to super
             args, kwargs = mock_super_call.call_args

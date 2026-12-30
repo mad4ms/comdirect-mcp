@@ -196,3 +196,86 @@ def test_category_summary_lists_uncategorized_counterparties():
 def test_recurring_ignores_payments_with_strongly_varying_amounts():
     # Live data: fuel payments at a petrol station looked monthly, with strongly varying amounts.
     assert _recurring(_monthly("Petrol", ["-17", "-9", "-2.70"])).payments == []
+
+
+def _with_mandate(txs, mandate):
+    import dataclasses
+
+    return [dataclasses.replace(tx, direct_debit_mandate_id=mandate) for tx in txs]
+
+
+def _found(result):
+    return sorted((str(p.last_amount), p.rhythm, p.count) for p in result.payments)
+
+
+def test_recurring_separates_contracts_of_one_counterparty():
+    a, b = _monthly("Apple", ["-9.99"] * 5), _monthly("Apple", ["-2.99"] * 5, start=date(2026, 1, 17))
+    expected = [("-2.99", "monthly", 5), ("-9.99", "monthly", 5)]
+    assert _found(_recurring(a + b)) == expected  # by amount
+    assert _found(_recurring(_with_mandate(a, "M1") + _with_mandate(b, "M2"))) == expected  # by mandate
+
+
+def test_recurring_survives_single_purchases_at_the_same_counterparty():
+    purchase = _tx("-49", "Apple", booking=date(2026, 3, 19))
+    assert _found(_recurring([*_monthly("Apple", ["-9.99"] * 5), purchase])) == [("-9.99", "monthly", 5)]
+    changed = _monthly("Apple", ["-9.99"] * 3 + ["-12.99"] * 3)
+    (payment,) = _recurring([*changed, purchase]).payments
+    assert (payment.count, payment.previous_amount) == (6, Decimal("-9.99"))
+
+
+def test_recurring_follows_a_new_mandate():
+    txs = _monthly("Gym", ["-30"] * 5)
+    assert _found(_recurring(_with_mandate(txs[:3], "old") + _with_mandate(txs[3:], "new"))) == [("-30", "monthly", 5)]
+
+
+def test_two_equal_purchases_are_no_subscription():
+    shop = [_tx(a, "Shop", booking=d) for a, d in (("-20", date(2026, 1, 5)), ("-20", date(2026, 4, 6)))]
+    assert _recurring([*shop, _tx("-90", "Shop", booking=date(2026, 2, 1))]).payments == []
+
+
+def test_recurring_total_leaves_out_savings_plans_and_card_settlements():
+    import dataclasses
+
+    plan = [dataclasses.replace(tx, type="SECURITIES") for tx in _monthly("Broker", ["-100"] * 5)]
+    card = _monthly("comdirect Visa-Abrechnung", ["-300"] * 5)
+    result = _recurring(plan + card + _monthly("Streaming", ["-10"] * 5))
+    assert {p.counterparty: p.kind for p in result.payments} == {
+        "Broker": "investment",
+        "comdirect Visa-Abrechnung": "card_settlement",
+        "Streaming": None,
+    }
+    assert result.yearly_cost == Decimal("-120")
+
+
+def test_ibans_in_texts_are_masked(monkeypatch):
+    masked = views.mask_ibans_in_text
+    assert masked("an DE89370400440532013000 Miete") == "an DE**...3000 Miete"
+    assert masked("an DE89 3704 0044 0532 0130 00 Miete 5") == "an DE**...3000 Miete 5"
+    assert masked("AT611904300234573201") == "AT**...3201"
+    for text in ("Rechnung RE12345678901234567890", "DE00370400440532013000", None, ""):
+        assert masked(text) == text
+    monkeypatch.setattr(views, "MASK_IBANS", False)
+    assert masked("DE89370400440532013000") == "DE89370400440532013000"
+
+
+def test_investment_income_is_classified_by_text_and_type():
+    import dataclasses
+
+    def tx(amount, purpose, type_="TRANSFER"):
+        return dataclasses.replace(_tx(amount, "Bank", tx_type=type_), purpose=purpose)
+
+    txs = [
+        tx("10", "Dividende Allianz"),
+        tx("5", "Ausschüttung Fonds"),
+        tx("1.50", "Habenzinsen 1. Quartal"),
+        tx("2", "Gutschrift", "INTEREST_DIVIDENDS"),
+        tx("100", "Gehalt"),
+        tx("-3", "Sollzinsen"),
+    ]
+    result = views.investment_income(["a"], txs, date(2026, 1, 1), date(2026, 6, 1), limit=2)
+    assert {(t.kind, t.amount, t.count) for t in result.totals} == {
+        ("dividend", Decimal("15"), 2),
+        ("interest", Decimal("1.50"), 1),
+        ("unknown", Decimal("2"), 1),
+    }
+    assert result.count == 4 and len(result.payments) == 2 and result.payments_truncated

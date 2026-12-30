@@ -13,6 +13,8 @@
 local model look at your accounts, transactions, depot and postbox. You approve the login in the photoTAN app, and
 no tool can move money.
 
+![Demo: LM Studio with a local model answers "Welche Abos zahle ich?" from the demo data](docs/assets/demo.gif)
+
 > [!WARNING]
 > Unofficial, not affiliated with comdirect. It handles your banking credentials, and every tool result goes to the
 > model behind your MCP client: with a cloud assistant your financial data leaves your computer. For the most
@@ -44,9 +46,11 @@ Wer seine Kontoauszüge eh schon in ChatGPT kopiert: Macht, was ihr wollt, aber 
 
 - **Safe login**: push TAN confirmed in your client; stops before comdirect's lock after five unconfirmed
   challenges; revokes the session on logout and shutdown
-- **Credentials in the OS keychain**, read-only tools with truthful annotations
+- **Read-only by construction**: an HTTP allowlist stops every request that is not a login or read operation
+- **Credentials in the OS keychain**, tools with truthful annotations
 - **Answers on the server**: cash flow and spending per month, counterparty or your own
-  [categories](docs/how-to/categorize-transactions.md), subscriptions with yearly costs, portfolio allocation
+  [categories](docs/how-to/categorize-transactions.md), subscriptions with yearly costs, portfolio allocation,
+  dividends and interest, realised gains and depot return (estimates)
 - **Clean data**: transfers between your own accounts are kept out of spending, PayPal payments show the merchant,
   payment texts are cleaned up, IBANs masked
 - **Typed Python client** for your own scripts
@@ -57,12 +61,13 @@ The API returns account transactions of the last 180 days only.
 | --- | --- |
 | `login` / `logout` | Start a session (push TAN) / end and revoke it |
 | `list_accounts`, `list_cards`, `get_wealth_overview` | Balances of accounts, cards and all products |
-| `list_transactions` | Individual transactions |
+| `list_transactions` | Individual transactions, with text search and amount filters |
 | `summarize_transactions` | Income, expenses and net per month, counterparty, type or category |
 | `find_recurring_payments` | Subscriptions, contracts and standing orders |
-| `list_depots`, `get_depot_positions`, `summarize_portfolio` | Depot positions and allocation |
+| `list_investment_income` | Dividends and interest |
+| `list_depots`, `get_depot_positions`, `summarize_portfolio`, `summarize_depot_performance` | Depot positions, allocation, realised gains and return |
 | `list_depot_transactions`, `list_orders`, `get_order`, `get_instrument` | Securities movements, order book, security data |
-| `list_documents`, `read_document` | Postbox documents as text or PDF (reading marks them as read) |
+| `list_documents`, `search_documents`, `read_document` | Postbox documents: filter, full-text search, text or PDF (reading marks them as read) |
 
 Prompts: `monthly_review`, `find_subscriptions`, `tax_documents`. Details: [Tools reference](docs/reference/tools.md).
 
@@ -84,11 +89,12 @@ claude mcp add --transport stdio --scope user comdirect -- uvx comdirect-mcp@0.6
 or Claude Desktop, LM Studio and others:
 
 ```json
-{ "mcpServers": 
-  { "comdirect": 
-    { "command": "uvx", 
-    "args": ["comdirect-mcp@0.6.1"] 
-    } 
+{
+  "mcpServers": {
+    "comdirect": {
+      "command": "uvx",
+      "args": ["comdirect-mcp@0.6.1"]
+    }
   }
 }
 ```
@@ -103,10 +109,15 @@ Try the server without a comdirect account, or record a demo: `--demo` serves re
 fictitious customer (Max Mustermann: Girokonto, Tagesgeld, Visa card, depot, postbox). No credentials, no TAN, no
 network; `login` succeeds at once. Account and document names carry a "(Demo)" mark.
 
-![Demo: LM Studio with a local model answers "Welche Abos zahle ich?" from the demo data](docs/assets/demo.gif)
-
 ```json
-{ "mcpServers": { "comdirect-demo": { "command": "uvx", "args": ["comdirect-mcp@<version>", "--demo"] } } }
+{
+  "mcpServers": {
+    "comdirect-demo": {
+      "command": "uvx",
+      "args": ["comdirect-mcp@<version>", "--demo"]
+    }
+  }
+}
 ```
 
 ```bash

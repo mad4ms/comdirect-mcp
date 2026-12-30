@@ -8,6 +8,8 @@ from datetime import date
 from functools import partial
 from typing import Any
 
+import urllib3
+
 from ._openapi import ApiClient, Configuration
 from ._openapi.api.banking_api import BankingApi
 from ._openapi.api.brokerage_api import BrokerageApi
@@ -43,6 +45,7 @@ from .domain.models import (
     WealthOverview,
 )
 from .exceptions import AuthenticationError, DataError, TransactionFilterError
+from .gate import TIMEOUT, check_request
 from .utils import request_id
 
 logger = logging.getLogger(__name__)
@@ -73,6 +76,7 @@ class ComdirectApiClient(ApiClient):
         post_params=None,
         _request_timeout=None,
     ):
+        check_request(method, url)
         if header_params is None:
             header_params = {}
 
@@ -103,7 +107,7 @@ class ComdirectApiClient(ApiClient):
             header_params=header_params,
             body=body,
             post_params=post_params,
-            _request_timeout=_request_timeout,
+            _request_timeout=_request_timeout or TIMEOUT,
         )
 
 
@@ -170,7 +174,8 @@ class ComdirectClient:
         self._cache_lock = threading.Lock()
 
         # Initialize OpenAPI client with default configuration
-        config = Configuration(host="https://api.comdirect.de/api")
+        # Reads are retried once; redirects are not followed, so the gate sees every request.
+        config = Configuration(host="https://api.comdirect.de/api", retries=urllib3.Retry(total=1, redirect=False))
         # Session id and token are provided lazily, so a refreshed token is picked up by every request.
         self._api_client = ComdirectApiClient(
             session_id_provider=lambda: self._session_id,

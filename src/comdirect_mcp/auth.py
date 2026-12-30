@@ -8,7 +8,8 @@ from typing import Any
 
 import requests
 
-from .exceptions import AuthenticationError, TanError
+from .exceptions import AuthenticationError, ChallengeStateUnknownError, TanError
+from .gate import GatedSession
 from .utils import request_id
 
 logger = logging.getLogger(__name__)
@@ -56,7 +57,7 @@ class Authenticator:
         self._sms_cb = sms_tan_cb
         self._push_cb = push_tan_cb
 
-        self._session = requests.Session()
+        self._session: requests.Session = GatedSession()
 
     def authenticate(self) -> tuple[str, dict[str, Any]]:
         """
@@ -197,18 +198,23 @@ class Authenticator:
         """Step 3a: trigger the 2FA challenge for the session."""
         logger.debug("Validating session (2FA challenge)")
 
-        response = self._session.post(
-            f"{self.SESSION_URL}/{session_id}/validate",
-            headers={
-                **self._session_headers(token, session_id),
-                **({"x-once-authentication-info": json.dumps({"typ": tan_type})} if tan_type else {}),
-            },
-            json={
-                "identifier": session_id,
-                "sessionTanActive": True,
-                "activated2FA": True,
-            },
-        )
+        try:
+            response = self._session.post(
+                f"{self.SESSION_URL}/{session_id}/validate",
+                headers={
+                    **self._session_headers(token, session_id),
+                    **({"x-once-authentication-info": json.dumps({"typ": tan_type})} if tan_type else {}),
+                },
+                json={
+                    "identifier": session_id,
+                    "sessionTanActive": True,
+                    "activated2FA": True,
+                },
+            )
+        except requests.RequestException as e:
+            raise ChallengeStateUnknownError(
+                "The connection failed while the TAN challenge was requested. comdirect may have started it."
+            ) from e
         self._handle_error(response, "Session validation init failed", expected_codes=[201])
 
         challenge_header = response.headers.get("x-once-authentication-info")
