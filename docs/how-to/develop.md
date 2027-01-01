@@ -79,7 +79,7 @@ uv run python scripts/live_check.py      # waits 20 s for the push approval; pas
 ```
 
 `scripts/live_stdio_check.py` goes further: it runs every tool through the installed command. With `--confirm-in-chat` it
-behaves like a client without a login dialog. It sends one push TAN and never retries.
+behaves like a client without a login dialog, in case comdirect does not report the approval. It sends one push TAN and never retries.
 
 Both use the same credential lookup as the server (keychain or environment recommended; dotenv requires
 `COMDIRECT_ENV_FILE`). It logs in (one push TAN, no retry), calls the tools through an in-process MCP client,

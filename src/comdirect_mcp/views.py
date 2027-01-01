@@ -459,7 +459,7 @@ _RHYTHMS: tuple[tuple[Rhythm, int, int, int, int], ...] = (
 
 
 class RecurringPayment(BaseModel):
-    counterparty: str
+    counterparty: str = Field(description="Name, or the payment text without numbers if the bank gives no name")
     rhythm: Rhythm
     count: int = Field(description="Payments in the period")
     first_date: date
@@ -596,6 +596,19 @@ def _recurring_kind(tx: Transaction) -> Literal["investment", "card_settlement"]
     return "card_settlement" if _CARD_SETTLEMENT.search(text) else None
 
 
+def _text_label(tx: Transaction) -> str | None:
+    """
+    Names a payment without counterparty, e.g. a securities purchase or a fee, by its text. Words with digits change
+    with every booking (dates, references) and are left out, except ISINs.
+    """
+    words = [
+        word
+        for word in (mask_ibans_in_text(tx.purpose) or "").split()
+        if not re.search(r"\d", word) or re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}\d", word)
+    ]
+    return " ".join(words)[:80].strip() or tx.type
+
+
 def find_recurring(
     account_ids: list[str],
     transactions: Iterable[Transaction],
@@ -609,7 +622,8 @@ def find_recurring(
     """
     Outgoing payments to the same counterparty at regular intervals (weekly to yearly), without transfers between
     own accounts. Amounts may vary by a factor of 2 at most (weekly: 20 %), so shopping and fuel are not reported.
-    Several contracts with one counterparty are separated by direct debit mandate, otherwise by amount.
+    Several contracts with one counterparty are separated by direct debit mandate, otherwise by amount. Payments
+    without a counterparty are grouped by their text.
     Raises ValueError for mixed currencies.
     """
     by_counterparty: dict[str, list[_Payment]] = defaultdict(list)
@@ -617,7 +631,7 @@ def find_recurring(
     for tx in transactions:
         if tx.amount is None or tx.amount >= 0 or tx.booking_date is None or is_internal(tx, own):
             continue
-        name = counterparty_name(tx.counterparty)
+        name = counterparty_name(tx.counterparty) or _text_label(tx)
         if name:
             by_counterparty[name].append((tx.booking_date, tx.amount, tx))
             if tx.currency:

@@ -35,21 +35,24 @@ or asking a follow-up question does not load everything again. Logout clears the
 
 ## login
 
-Starts a new session: comdirect sends a push TAN to the photoTAN app, the client asks the user to confirm the
-approval (elicitation). See [Login and sessions](../explanation/login-and-sessions.md).
+Starts a new session: comdirect sends a push TAN to the photoTAN app, and the tool waits up to 45 seconds for the
+approval. See [Login and sessions](../explanation/login-and-sessions.md).
 
 - Arguments: none
-- Result: `status`: `"logged_in"`, or `"waiting_for_approval"` with `next` if the client shows no dialog; then
+- Result: `status`: `"logged_in"`, or `"waiting_for_approval"` with `next` if the push is not approved yet; then
   [`confirm_login`](#confirm_login) completes the login. Calling `login` again meanwhile sends no second push.
+- If comdirect does not report the approval, the client asks the user in a dialog (elicitation); without a dialog the
+  result is `"waiting_for_approval"`.
 - An already active session is rejected before any new push TAN. Call `logout` before starting another login.
 
 ## confirm_login
 
-Completes a login that is `waiting_for_approval`, after the user has said that they approved the push. Works once and
-within five minutes; a failed confirmation ends the login.
+Completes a login that is `waiting_for_approval`, after the user has said that they approved the push. Works within five
+minutes; a failed confirmation ends the login.
 
 - Arguments: none
-- Result: `status`: `"logged_in"`
+- Result: `status`: `"logged_in"`, or again `"waiting_for_approval"` if comdirect has not received the approval; nothing
+  was confirmed then
 
 ## logout
 
@@ -98,7 +101,8 @@ not say so). Older bookings are not available through the API.
 The account API has no booking-date filter, so the bounds are enforced locally. Booked transactions come newest
 first; paging stops at the first bank page that is entirely older than `min_booking_date`. If the bank ever returns
 dates out of that order, the client reads all pages instead of stopping early.
-`INCOMING`/`OUTGOING` are translated to comdirect's `CREDIT`/`DEBIT` values and checked against the sign.
+`INCOMING`/`OUTGOING` are filtered locally by the sign of the amount; the bank's own filter returned no money out in a
+live check.
 Date filters on `NOTBOOKED` are rejected because pending transactions have no booking date.
 
 `counterparty` is the other party: the recipient of an outgoing transfer, the company collecting a direct debit,
@@ -172,7 +176,8 @@ rhythms need at least four and three payments, longer rhythms two. Amounts may d
 payments cannot be found and half-yearly ones only when both payments fall into the window. Income and transfers between the user's own accounts are
 left out. Several contracts with one counterparty are reported separately: parallel direct debit mandates are
 different contracts, otherwise at least three payments of exactly the same amount at regular intervals form one, so a
-single purchase at the same company does not hide a subscription. Payments through PayPal are grouped by merchant. Card payments are invisible: the API only shows the card
+single purchase at the same company does not hide a subscription. If the bank names no counterparty (e.g. securities
+purchases, fees), payments are grouped by their text, and `counterparty` holds that text without numbers. Payments through PayPal are grouped by merchant. Card payments are invisible: the API only shows the card
 settlement.
 
 ## list_investment_income
@@ -277,6 +282,9 @@ Result: `depot_id`, `currency`, the period, `first_movement`, `current_value`, `
 
 - Sales are matched to the oldest purchases (first in, first out) of the complete movement history.
 - The return is money-weighted, from `first_movement` until today; the yearly figure needs a year of history.
+- comdirect seems to return only recent movements (161 days in a live check; the specification names no limit). For a
+  depot that is older than that there is no return, and sales of older purchases have no gain. `unrealised_gain` comes
+  from the bank and is not affected.
 - Nothing is guessed: a gain is left out with a `problem` if the purchase is missing, securities were transferred in,
   or the movements do not add up to the quantity held today (e.g. after a split). The return then has a reason in
   `return_unavailable`. Several currencies in one depot are rejected.

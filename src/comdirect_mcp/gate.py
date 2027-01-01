@@ -25,6 +25,8 @@ _AUTH = (
     ("GET", r"/api/session/clients/user/v1/sessions"),
     ("POST", rf"/api/session/clients/user/v1/sessions/{_ID}/validate"),
     ("PATCH", rf"/api/session/clients/user/v1/sessions/{_ID}"),
+    # Whether a push was approved: linked in the challenge, not in the API documentation.
+    ("GET", rf"/api/session/v1/authentications/{_ID}"),
 )
 _DATA = tuple(
     ("GET", path)
@@ -49,15 +51,19 @@ _DATA = tuple(
 _ALLOWED = tuple((method, re.compile(path)) for method, path in _AUTH + _DATA)
 
 
-def check_request(method: str, url: str) -> None:
-    """Raises ReadOnlyViolationError unless the request is one of the login or read operations of this package."""
+def is_allowed(method: str, url: str) -> bool:
     parts = urlsplit(url)
     traversal = any(unquote(segment) in (".", "..") for segment in parts.path.split("/"))
-    if (
+    return (
         (parts.scheme, parts.netloc) == ("https", HOST)
         and not traversal
         and any(method.upper() == m and path.fullmatch(parts.path) for m, path in _ALLOWED)
-    ):
+    )
+
+
+def check_request(method: str, url: str) -> None:
+    """Raises ReadOnlyViolationError unless the request is one of the login or read operations of this package."""
+    if is_allowed(method, url):
         return
     # The path is left out: it can contain account ids.
     raise ReadOnlyViolationError(f"Blocked by the read-only gate: {method.upper()} request is not on the allowlist.")

@@ -309,6 +309,9 @@ class DemoComdirectClient:
         """Returns a dummy push TAN challenge; nothing is sent."""
         return TanChallenge(id="demo-challenge", typ="P_TAN_PUSH", session_id="demo-session")
 
+    def push_status(self, challenge: TanChallenge) -> str | None:
+        return "AUTHENTICATED"
+
     def complete_login(self, challenge: TanChallenge, tan: str = ""):
         self._logged_in = True
 
@@ -368,9 +371,7 @@ class DemoComdirectClient:
         max_booking_date: str | None = None,
     ) -> Iterator[Transaction]:
         self._require_login()
-        matches, _, _ = transaction_filter(
-            transaction_state, transaction_direction, min_booking_date, max_booking_date
-        )
+        matches, _ = transaction_filter(transaction_state, transaction_direction, min_booking_date, max_booking_date)
         self._account(account_id)
         transactions = self._transactions[account_id]
         if transaction_state == "NOTBOOKED":

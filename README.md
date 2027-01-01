@@ -59,7 +59,7 @@ The API returns account transactions of the last 180 days only.
 
 | Tool | |
 | --- | --- |
-| `login`, `confirm_login`, `logout` | Start a session (push TAN), confirm it without a dialog, end and revoke it |
+| `login`, `confirm_login`, `logout` | Start a session (push TAN), complete it after a late approval, end and revoke it |
 | `list_accounts`, `list_cards`, `get_wealth_overview` | Balances of accounts, cards and all products |
 | `list_transactions` | Individual transactions, with text search and amount filters |
 | `summarize_transactions` | Income, expenses and net per month, counterparty, type or category |

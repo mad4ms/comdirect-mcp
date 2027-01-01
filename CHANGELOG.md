@@ -8,9 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking
 
-- Clients without a login dialog no longer wait 30 seconds: `login` returns `waiting_for_approval`, and the new tool
-  `confirm_login` completes the login after the user has said that they approved the push. `COMDIRECT_MCP_PUSH_TAN_WAIT`
-  is gone.
+- `login` asks comdirect every second whether the push was approved and completes the login itself, without a dialog.
+  If the approval does not arrive within 45 seconds, it returns `waiting_for_approval`, and the new tool `confirm_login`
+  completes the login after the user has said that they approved the push. `COMDIRECT_MCP_PUSH_TAN_WAIT` is gone.
 
 ### Added
 
@@ -19,6 +19,7 @@ All notable changes to this project are documented here. The format follows
   realistic, invented data of a fictitious customer - accounts, six months of transactions with subscriptions and
   standing orders, a depot with order book, and postbox PDFs. No credentials, no TAN, no network. For demo videos
   and trying the server without a comdirect account.
+- `ComdirectClient.push_status()`: whether a push TAN was approved.
 - `DemoComdirectClient`: the same interface as `ComdirectClient`, with the demo data, for scripts and tests.
 - `list_transactions`: `search` (counterparty and payment reference), `min_amount`, `max_amount`.
   `summarize_transactions`: `search`.
@@ -40,12 +41,16 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - `find_recurring_payments` missed subscriptions when the same company collected a second one or a single purchase.
+- `find_recurring_payments` missed payments for which the bank names no counterparty; they are grouped by their text.
+- `list_transactions` with `transaction_direction="OUTGOING"` returned nothing, because the bank's own filter does not
+  work. The direction is now filtered locally.
 - HTTP requests had no timeout, so a silent server blocked the login and all other tools.
 - A connection failure while a TAN challenge is requested now counts towards the limit of unconfirmed challenges,
   since comdirect may have counted it.
 
 ### Security
 
+- `confirm_login` checks the approval first, so confirming too early no longer counts as a failed confirmation.
 - The count of unconfirmed TAN challenges is kept on disk. In memory it started at zero with every server process, so
   several client sessions could reach comdirect's lock. The server also stops after two failed confirmations and after
   rejected credentials.

@@ -197,6 +197,76 @@ async def test_instant_form_without_approval_is_still_respected(comdirect, monke
     comdirect.complete_login.assert_not_called()
 
 
+@pytest.fixture
+def push_status(comdirect, monkeypatch):
+    """comdirect reports the approval; the test sets the answers, the last one repeats."""
+    challenge = dataclasses.replace(PUSH_CHALLENGE, status_url="https://api.comdirect.de/api/status")
+    comdirect.start_login.return_value = challenge
+    monkeypatch.setattr(mcp_server, "PUSH_POLL_SECONDS", 0)
+    monkeypatch.setattr(mcp_server, "PUSH_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(mcp_server, "CONFIRM_WAIT_SECONDS", 0)
+    answers = []
+    comdirect.push_status.side_effect = lambda _: answers.pop(0) if len(answers) > 1 else answers[0]
+    return answers
+
+
+async def no_dialog(context, params):
+    raise AssertionError("no dialog expected")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+@pytest.mark.parametrize("callback", [None, no_dialog])
+async def test_login_completes_itself_after_the_approval(comdirect, push_status, mode, callback):
+    push_status[:] = ["PENDING", "PENDING", "AUTHENTICATED"]
+    async with Client(mcp_server.mcp, mode=mode, elicitation_callback=callback) as client:
+        result = await client.call_tool("login", {})
+
+    assert result.structured_content == {"status": "logged_in"}
+    comdirect.start_login.assert_called_once()
+    comdirect.complete_login.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_confirm_login_before_the_approval_confirms_nothing(comdirect, push_status, login_state_file):
+    push_status[:] = ["PENDING"]
+    async with Client(mcp_server.mcp) as client:
+        assert (await client.call_tool("login", {})).structured_content["status"] == "waiting_for_approval"
+        early = await client.call_tool("confirm_login", {})
+        assert early.structured_content["status"] == "waiting_for_approval"
+        comdirect.complete_login.assert_not_called()
+        assert json.loads(login_state_file.read_text())["failed_confirmations"] == 0
+        push_status[:] = ["AUTHENTICATED"]
+        done = await client.call_tool("confirm_login", {})
+
+    assert done.structured_content == {"status": "logged_in"}
+    comdirect.start_login.assert_called_once()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("answer", [None, "SOMETHING_ELSE"])
+async def test_without_a_usable_status_the_user_is_asked(comdirect, push_status, answer):
+    push_status[:] = [answer]
+    async with Client(mcp_server.mcp) as client:
+        assert (await client.call_tool("login", {})).structured_content["status"] == "waiting_for_approval"
+        assert comdirect.push_status.call_count == mcp_server.MAX_STATUS_FAILURES
+        done = await client.call_tool("confirm_login", {})
+
+    assert done.structured_content == {"status": "logged_in"}
+    assert comdirect.push_status.call_count == mcp_server.MAX_STATUS_FAILURES
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_without_a_usable_status_the_dialog_is_shown(comdirect, push_status, mode):
+    push_status[:] = [None]
+    async with Client(mcp_server.mcp, mode=mode, elicitation_callback=approve()) as client:
+        result = await client.call_tool("login", {})
+
+    assert result.structured_content == {"status": "logged_in"}
+    assert comdirect.push_status.call_count == mcp_server.MAX_STATUS_FAILURES
+
+
 @pytest.mark.anyio
 async def test_login_rejects_non_push_tan(comdirect):
     comdirect.start_login.return_value = TanChallenge(id="ch_2", typ="M_TAN", session_id="sess_1")

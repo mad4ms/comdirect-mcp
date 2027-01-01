@@ -247,6 +247,22 @@ def test_recurring_total_leaves_out_savings_plans_and_card_settlements():
     assert result.yearly_cost == Decimal("-120")
 
 
+def test_recurring_finds_payments_without_a_counterparty():
+    import dataclasses
+
+    plan = [
+        dataclasses.replace(tx, type="SECURITIES", purpose=f"Sparplan World ETF IE00B4L5Y983 Ref. 4711{i}")
+        for i, tx in enumerate(_monthly(None, ["-50.01", "-49.98", "-50", "-50.02", "-50"]))
+    ]
+    fee = [dataclasses.replace(tx, purpose=f"Entgelt 0{i}/2026") for i, tx in enumerate(_monthly(None, ["-4.90"] * 5))]
+    result = _recurring(plan + fee)
+    assert {p.counterparty: p.kind for p in result.payments} == {
+        "Sparplan World ETF IE00B4L5Y983 Ref.": "investment",
+        "Entgelt": None,
+    }
+    assert result.yearly_cost == Decimal("-58.80")
+
+
 def test_ibans_in_texts_are_masked(monkeypatch):
     masked = views.mask_ibans_in_text
     assert masked("an DE89370400440532013000 Miete") == "an DE**...3000 Miete"

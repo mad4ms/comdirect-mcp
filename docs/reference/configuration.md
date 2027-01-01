@@ -35,7 +35,7 @@ Environment variables, read when the server starts:
 | --- | --- | --- |
 | `COMDIRECT_MCP_DEMO` | unset | `true`, `1` or `yes` serves synthetic data of a fictitious customer instead of a comdirect account: `login` succeeds without TAN, credentials and keychain are not read, built-in sample category rules replace the local rules file |
 | `COMDIRECT_MCP_LOGIN_STATE` | `$XDG_STATE_HOME/comdirect-mcp/login.json`, else `~/.local/state/comdirect-mcp/login.json` | File with the login counters that protect against locking the online access; no credentials or account data |
-| `COMDIRECT_MCP_SKIP_ELICITATION` | unset | `1`: do not show the confirmation dialog, complete the login with `confirm_login` instead. Rarely needed: a decline within one second is already treated as a client that did not show the dialog |
+| `COMDIRECT_MCP_SKIP_ELICITATION` | unset | `1`: never show the confirmation dialog, which is only used if comdirect does not report the approval; `confirm_login` completes the login instead. Rarely needed: a decline within one second is already treated as a client that did not show the dialog |
 | `COMDIRECT_MCP_LOG_FILE` | unset (stderr) | File the server appends its log to; useful when the client hides stderr |
 | `COMDIRECT_MCP_LOG_LEVEL` | `INFO` | Log level of the server; the MCP SDK never logs below `INFO`, since its debug output contains account data |
 | `COMDIRECT_MCP_UNMASK_IBANS` | unset | `true`, `1` or `yes` returns IBANs and account numbers unmasked; otherwise they are masked (`DE**...3000`, `...7890`), IBANs also inside payment and document texts |

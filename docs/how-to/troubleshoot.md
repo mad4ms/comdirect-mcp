@@ -17,7 +17,7 @@ Code via `/mcp`, VS Code in the *Output* panel (*MCP: List Servers → Show Outp
 | `Login was not approved by the user. ...` | The dialog was declined, cancelled (some clients cancel without showing it) or submitted without ticking *Freigegeben*; the message names which | Call `login` again only when the user is ready to approve; each attempt counts as an unconfirmed challenge |
 | `TAN confirmation failed` | The dialog was confirmed before the push was approved in the app, or the push expired | Approve in the app first, then confirm; call `login` again |
 | Dialog approved, but the login reports *declined* | The client sent `decline` | Set `COMDIRECT_MCP_LOG_FILE`, log in once and check the `login round` and `login answer` lines: they show the client, its elicitation capability and its raw answer. A `decline` within milliseconds comes from the client, not from you; the server then waits for `confirm_login` (log line `Client answered decline after ...`). If the client declines later than one second without a dialog, set `COMDIRECT_MCP_SKIP_ELICITATION=1` |
-| Login hangs, then the client reports a timeout | The client waits for the dialog | Confirm the dialog faster, or raise the client's tool timeout |
+| Login hangs, then the client reports a timeout | `login` waits up to 45 seconds for the approval, and the client gives up earlier | Approve the push, then let the assistant call `confirm_login`; or raise the client's tool timeout |
 
 ## During use
 

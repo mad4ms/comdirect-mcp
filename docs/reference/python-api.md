@@ -21,6 +21,7 @@ ComdirectClient(credentials: dict, tan_handlers: dict | None = None, cache_ttl: 
 | --- | --- |
 | `login()` | Full login, resolves the TAN through the handlers |
 | `start_login(tan_type=None) -> TanChallenge` | Starts a login and triggers the 2FA challenge; `tan_type` requests `P_TAN_PUSH`, `P_TAN` or `M_TAN` instead of the preferred method |
+| `push_status(challenge) -> str \| None` | `PENDING` or `AUTHENTICATED` for a push TAN; `None` if comdirect does not say. Confirms nothing |
 | `complete_login(challenge, tan="")` | Confirms the challenge (empty TAN for an approved push) |
 | `is_logged_in: bool` | Whether a session is active |
 | `refresh_token()` | Refreshes the access token now (normally automatic) |
@@ -43,8 +44,8 @@ ComdirectClient(credentials: dict, tan_handlers: dict | None = None, cache_ttl: 
 | `download_document(document_id, mime_type) -> bytes` | Raw document content; comdirect marks an unread document as read |
 | `get_document_cover(document_id) -> bytes` | Raw HTML pre-document; the MCP view strips active content and bounds text |
 
-Account transaction dates are passed as `YYYY-MM-DD` strings and filtering is enforced locally. `INCOMING`/`OUTGOING` are mapped
-to the banking API's `CREDIT`/`DEBIT`; the Python client also accepts these native values. Date filters cannot
+Account transaction dates are passed as `YYYY-MM-DD` strings and filtering is enforced locally. `INCOMING`/`OUTGOING` are
+filtered locally too; the Python client also accepts the banking API's `CREDIT`/`DEBIT`. Date filters cannot
 be combined with `NOTBOOKED`. All methods are thread-safe with respect to token refresh.
 
 ## `DemoComdirectClient`

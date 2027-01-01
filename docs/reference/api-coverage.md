@@ -9,7 +9,7 @@ version, not a guarantee that the bank has added no operations since then.
 
 | Specification section | Python client | MCP tool / behavior |
 | --- | --- | --- |
-| 2.1-2.5: OAuth, session status, session TAN and secondary token | `login`, `start_login`, `complete_login` | `login`, explicit photoTAN push; elicitation, or `confirm_login` without a dialog |
+| 2.1-2.5: OAuth, session status, session TAN and secondary token | `login`, `start_login`, `complete_login` | `login`, explicit photoTAN push; waits for the approval, `confirm_login` if it comes later |
 | 3.1.1: token refresh | `refresh_token`, automatic refresh before expiry | Automatic, without a new login |
 | 3.1.2: token revocation | `logout` | `logout` and shutdown cleanup |
 | 4.1.1: all account balances | `list_accounts` | `list_accounts`, including type and masked display number / IBAN |

@@ -19,6 +19,7 @@ API = "https://api.comdirect.de/api"
     [
         ("POST", "https://api.comdirect.de/oauth/token"),
         ("GET", f"{API}/banking/v1/accounts/A1/transactions?paging-first=20"),
+        ("GET", f"{API}/session/v1/authentications/A1"),
         ("GET", f"{API}/brokerage/v3/orders/O1"),
         ("GET", f"{API}/brokerage/v1/instruments/%5EGDAXI"),
     ],
@@ -34,6 +35,7 @@ def test_reads_and_login_pass(method, url):
         ("POST", f"{API}/brokerage/v3/orders/validation"),
         ("PATCH", f"{API}/brokerage/v3/orders/O1"),
         ("DELETE", f"{API}/brokerage/v3/orders/O1"),
+        ("PATCH", f"{API}/session/v1/authentications/A1"),
         ("GET", f"{API}/unknown"),
         ("GET", f"{API}/banking/v2/accounts/../balances"),
         ("GET", f"{API}/banking/v2/accounts/%2e%2e/balances"),

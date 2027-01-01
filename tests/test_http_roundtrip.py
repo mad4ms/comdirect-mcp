@@ -7,7 +7,6 @@ that the API-level mocks in test_client.py cannot see.
 import io
 import json
 import unittest
-from decimal import Decimal
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
@@ -312,15 +311,11 @@ class FakeComdirect:
             if query.get("transactionState") == ["NOTBOOKED"]:
                 pending = {**_transaction(None, "-5.00"), "valutaDate": "2026-02-30"}  # docs: may be no real date
                 return self._json({"paging": {"index": 0, "matches": 1}, "values": [pending]})
-            direction = query.get("transactionDirection", [None])[0]
-            if direction not in (None, "CREDIT", "DEBIT", "CREDIT_AND_DEBIT"):
-                return urllib3.HTTPResponse(body=b"{}", status=422, reason="Unprocessable", preload_content=True)
             first = int(query.get("paging-first", ["0"])[0])
             pages = [[_transaction("2026-10-09", "-12.34"), _transaction("2026-10-08", "100.00")], []]
-            selected = pages[0]
-            if direction in ("CREDIT", "DEBIT"):
-                selected = [tx for tx in selected if (Decimal(tx["amount"]["value"]) > 0) == (direction == "CREDIT")]
-            values = selected if first == 0 else pages[1]
+            # Seen live (2027-01): with transactionDirection=DEBIT no money out is returned.
+            broken_filter = query.get("transactionDirection", [None])[0] == "DEBIT"
+            values = pages[0] if first == 0 and not broken_filter else pages[1]
             return self._json({"paging": {"index": first, "matches": 2}, "values": values})
         if path.endswith("/brokerage/v3/depots/dep_1/transactions"):
             # Ignore dates deliberately: the client must enforce them too.
@@ -437,13 +432,13 @@ class TestHttpRoundtrip(unittest.TestCase):
         self.assertEqual(len(transactions), 1)
         self.assertEqual(transactions[0].booking_date.isoformat(), "2026-10-08")
 
-    def test_direction_filters_use_banking_values(self):
-        for direction, expected, query_value in (("INCOMING", "in", "CREDIT"), ("OUTGOING", "out", "DEBIT")):
+    def test_direction_filters_do_not_rely_on_the_bank(self):
+        for direction, expected in (("INCOMING", "in"), ("OUTGOING", "out")):
             transactions = self.client.list_transactions("acc_1", transaction_direction=direction)
             self.assertEqual(len(transactions), 1)
             self.assertEqual(transactions[0].direction, expected)
             query = parse_qs(urlparse(self.fake.requests[-1][1]).query)
-            self.assertEqual(query["transactionDirection"], [query_value])
+            self.assertNotIn("transactionDirection", query)
 
     def test_unbooked_transactions_have_no_booking_date(self):
         (tx,) = self.client.list_transactions("acc_1", transaction_state="NOTBOOKED")

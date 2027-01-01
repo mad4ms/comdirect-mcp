@@ -121,6 +121,13 @@ SKIP_ELICITATION = os.environ.get("COMDIRECT_MCP_SKIP_ELICITATION", "").lower() 
 # then confirms in the chat (`confirm_login`) as if the client had no dialog (seen with Claude Code 2.1.296).
 INSTANT_ANSWER_SECONDS = 1.0
 
+# How long `login` waits for the approval of the push. Many clients end a tool call after 60 seconds.
+PUSH_WAIT_SECONDS = 45.0
+# `confirm_login` follows an approval the user reported, so the status should arrive at once.
+CONFIRM_WAIT_SECONDS = 5.0
+PUSH_POLL_SECONDS = 1.0
+MAX_STATUS_FAILURES = 3
+
 # Upper bound of transactions summarize_transactions reads per call, and its progress interval.
 MAX_SUMMARY_TRANSACTIONS = 10_000
 PROGRESS_EVERY = 500
@@ -156,6 +163,8 @@ class _PendingLogin:
     challenge: TanChallenge
     started_at: float
     asked_at: float | None = None  # when the confirmation dialog was first requested
+    push_status: str | None = None  # last answer of comdirect; None if it does not say, then the user is asked
+    status_failures: int = 0
 
 
 class _ServerState:
@@ -248,6 +257,39 @@ class _ServerState:
                     ) from e
                 self._guard.reset()
             logger.info("login: TAN confirmed, session active")
+
+    def update_push_status(self) -> str | None:
+        """
+        Asks comdirect whether the push was approved. After several failures in a row the status counts as unavailable.
+        Runs without the lock, so a slow answer does not block `logout`.
+        """
+        with self._lock:
+            pending, client = self._pending, self._client
+        if (
+            pending is None
+            or isinstance(client, DemoComdirectClient | None)
+            or pending.challenge.status_url is None
+            or pending.status_failures >= MAX_STATUS_FAILURES
+        ):
+            return None
+        status = client.push_status(pending.challenge)
+        with self._lock:
+            if status in ("PENDING", "AUTHENTICATED"):
+                pending.status_failures = 0
+            else:
+                pending.status_failures += 1
+                if pending.status_failures < MAX_STATUS_FAILURES:
+                    return pending.push_status or "PENDING"
+                logger.warning("login: no usable push status (%s), asking the user instead", status)
+                status = None
+            if status != pending.push_status:
+                logger.info("login: push status %s", status)
+            pending.push_status = status
+            return status
+
+    def push_status(self) -> str | None:
+        with self._lock:
+            return self._pending.push_status if self._pending else None
 
     def mark_asked(self) -> None:
         """Records when the dialog was first requested; later rounds of the same login keep that time."""
@@ -344,7 +386,8 @@ mcp = MCPServer(
         "wealth overview, portfolio allocation, security metadata, order book and postbox documents. "
         "Order tools only read existing orders; they cannot place or change orders. "
         "Call `login` before any other tool; it asks the user to approve the login in the comdirect photoTAN app. "
-        "If `login` returns `waiting_for_approval`, wait for the user's confirmation, then call `confirm_login`. "
+        "`login` waits for the approval. If it returns `waiting_for_approval`, wait for the user's confirmation, then "
+        "call `confirm_login`. "
         "Never call `login` again on your own after it failed. If a tool reports that the session is invalid, "
         "call `logout`, then `login`. "
         "For totals, cash flow or spending per month, counterparty, type or category use `summarize_transactions` "
@@ -411,6 +454,13 @@ LOGIN_WAITING = LoginResult(
     status="waiting_for_approval",
     next="Ask the user to approve the push in the comdirect photoTAN app and to tell you when it is done. Stop here "
     "and wait for the answer. Only after the user has confirmed the approval call `confirm_login`, once.",
+)
+
+
+LOGIN_STILL_PENDING = LoginResult(
+    status="waiting_for_approval",
+    next="comdirect has not received the approval yet; nothing was confirmed. Ask the user to check the comdirect "
+    "photoTAN app and call `confirm_login` again only after they answered.",
 )
 
 
@@ -516,13 +566,28 @@ def _has_dialog(ctx: Context) -> bool:
     return not SKIP_ELICITATION and _supports_form_elicitation(ctx)
 
 
+async def _wait_for_push(ctx: Context, seconds: float) -> str | None:
+    """Polls until the push is approved or the time is up; None if comdirect gives no status."""
+    started = time.monotonic()
+    while (status := await to_thread.run_sync(_state.update_push_status)) == "PENDING":
+        waited = time.monotonic() - started
+        if waited >= seconds:
+            break
+        await ctx.report_progress(waited, seconds, "Bitte die Anmeldung in der photoTAN-App freigeben")
+        await anyio.sleep(PUSH_POLL_SECONDS)
+    return status
+
+
 async def _push_tan_approval(
     challenge: Annotated[TanChallenge, Resolve(_tan_challenge)],
     ctx: Context,
 ) -> Elicit[PushTanConfirmation] | PushTanConfirmation:
-    """Asks the user to confirm the push TAN; without a usable dialog `login` hands over to `confirm_login`."""
+    """
+    Waits for the approval. Only if comdirect gives no status the user has to confirm it: in a dialog, or without a
+    usable one by `confirm_login`.
+    """
     _log_login_round(ctx)
-    if DEMO_MODE or not _has_dialog(ctx):
+    if DEMO_MODE or await _wait_for_push(ctx, PUSH_WAIT_SECONDS) is not None or not _has_dialog(ctx):
         return PushTanConfirmation()
     _state.mark_asked()
     return Elicit(
@@ -556,10 +621,18 @@ def login(
     ctx: Context,
 ) -> LoginResult:
     """
-    Starts a new comdirect session: sends a push TAN to the user's photoTAN app. If the result is
-    `waiting_for_approval`, ask the user to approve it and call `confirm_login` after they said so.
+    Starts a new comdirect session: sends a push TAN to the user's photoTAN app and waits up to 45 seconds for the
+    approval. Tell the user before the call that the push is coming. If the result is `waiting_for_approval`, ask the
+    user to approve it and call `confirm_login` after they said so.
     """
     logger.info("login outcome: %s", approval.model_dump(mode="json"))
+    push_status = _state.push_status()
+    if push_status == "AUTHENTICATED":
+        _state.complete_login()
+        return LoginResult(status="logged_in")
+    if push_status == "PENDING":
+        logger.info("login: push not approved yet, waiting for confirm_login")
+        return LOGIN_WAITING
     if not DEMO_MODE and not _has_dialog(ctx):
         logger.info("login: no confirmation dialog, waiting for confirm_login")
         return LOGIN_WAITING
@@ -585,12 +658,15 @@ def login(
         read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True
     ),
 )
-def confirm_login() -> LoginResult:
+async def confirm_login(ctx: Context) -> LoginResult:
     """
     Completes a login that is `waiting_for_approval`. Call it only after the user has said that they approved the
-    push in the photoTAN app: confirming too early fails, ends the login and counts towards comdirect's lock.
+    push in the photoTAN app: confirming too early can fail, end the login and count towards comdirect's lock.
     """
-    _state.complete_login()
+    if await _wait_for_push(ctx, CONFIRM_WAIT_SECONDS) == "PENDING":
+        logger.info("login: confirm_login before the approval, nothing confirmed")
+        return LOGIN_STILL_PENDING
+    await to_thread.run_sync(_state.complete_login)
     return LoginResult(status="logged_in")
 
 
@@ -948,8 +1024,9 @@ def summarize_depot_performance(
 ) -> PerformanceSummary:
     """
     Realised gains of sales in a period (first in, first out), unrealised gains, and the money-weighted return since
-    the first movement. Estimates without taxes and dividends, not for tax returns; figures the movements do not
-    support are left out with a reason. Tell the user so.
+    the first movement. The bank returns only recent movements (about half a year), so for older depots the return and
+    the gains of old purchases are missing. Estimates without taxes and dividends, not for tax returns; figures the
+    movements do not support are left out with a reason. Tell the user so.
     """
     max_booking_date = max_booking_date or date.today()
     min_booking_date = min_booking_date or date(max_booking_date.year, 1, 1)

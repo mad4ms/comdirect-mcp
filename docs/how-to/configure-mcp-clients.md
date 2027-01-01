@@ -84,7 +84,7 @@ uvx ollmcp mcp add --scope user comdirect -- uvx comdirect-mcp@0.6.1
 uvx ollmcp -m <model>
 ```
 
-ollmcp shows no login dialog: approve the push in the app, then tell the assistant. Details:
+Approve the push in the app; the login then completes itself. Details:
 [Use a local model](use-a-local-model.md#with-ollama).
 
 ## Other clients
@@ -94,9 +94,9 @@ Alternatives: `comdirect-mcp` after `uv tool install comdirect-mcp`, or `python 
 
 ## Login dialog support
 
-The `login` tool asks you to confirm the push TAN through an MCP *elicitation* dialog. Clients without
-elicitation support, and clients that decline the dialog without showing it (Claude Code 2.1.296), confirm in the chat
-instead: approve the push in the app and tell the assistant, which then calls `confirm_login`. See [Login and sessions](../explanation/login-and-sessions.md).
+No dialog is needed: `login` notices when you approve the push in the app. If that takes longer than 45 seconds, tell
+the assistant, which then calls `confirm_login`. Only if comdirect does not report the approval, clients with MCP
+*elicitation* show a dialog. See [Login and sessions](../explanation/login-and-sessions.md).
 
 ## From a source checkout
 

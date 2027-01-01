@@ -3,6 +3,8 @@ import json
 import unittest
 from unittest.mock import MagicMock
 
+import requests
+
 from comdirect_mcp.auth import Authenticator, TanChallenge
 from comdirect_mcp.exceptions import AuthenticationError, TanError
 
@@ -24,8 +26,10 @@ class TestAuthenticator(unittest.TestCase):
         self.http = MagicMock()
         self.auth._session = self.http
 
-    def _challenge_responses(self, typ="P_TAN_PUSH", challenge=None):
+    def _challenge_responses(self, typ="P_TAN_PUSH", challenge=None, link=None):
         info = {"id": "ch_1", "typ": typ}
+        if link:
+            info["link"] = link
         if challenge:
             info["challenge"] = challenge
         self.http.post.side_effect = [
@@ -91,6 +95,49 @@ class TestAuthenticator(unittest.TestCase):
         self.auth.complete(self.auth.start(), "")
 
         self.assertNotIn("x-once-authentication", self.http.patch.call_args.kwargs["headers"])
+
+    def _push_status(self, response):
+        self._challenge_responses(link={"href": "/api/session/v1/authentications/123", "method": "GET"})
+        challenge = self.auth.start()
+        self.http.get.reset_mock()
+        self.http.get.side_effect = [response]
+        status = self.auth.push_status(challenge)
+        self.http.get.side_effect = None
+        return status
+
+    def test_push_status_asks_the_link_of_the_bank_and_confirms_nothing(self):
+        self.assertEqual(self._push_status(_response(json_data={"status": "PENDING"})), "PENDING")
+
+        call = self.http.get.call_args
+        self.assertEqual(call.args[0], "https://api.comdirect.de/api/session/v1/authentications/123")
+        self.assertEqual(call.kwargs["headers"]["Authorization"], "Bearer primary")
+        self.assertIn("x-http-request-info", call.kwargs["headers"])
+        self.http.patch.assert_not_called()
+
+    def test_push_status_is_none_without_a_usable_answer(self):
+        for response in (
+            _response(status=404, json_data={"status": "PENDING"}),
+            _response(json_data=[]),
+            _response(json_data={"status": "free text"}),
+            requests.ConnectionError("down"),
+        ):
+            self.assertIsNone(self._push_status(response))
+
+    def test_links_to_other_hosts_or_methods_are_ignored(self):
+        for link in (
+            {"href": "https://example.org/api/session/v1/authentications/1"},
+            {"href": "//example.org/api/session/v1/authentications/1"},
+            {"href": "http://api.comdirect.de/api/session/v1/authentications/1"},
+            {"href": "/api/session/v1/../v1/authentications/1"},
+            {"href": "/api/session/v1/authentications/1", "method": "POST"},
+            {"href": "/api/brokerage/v3/orders"},
+            {"href": None},
+            "/api/session/v1/authentications/1",
+        ):
+            self._challenge_responses(link=link)
+            challenge = self.auth.start()
+            self.assertIsNone(challenge.status_url, link)
+            self.assertIsNone(self.auth.push_status(challenge))
 
     def test_start_can_request_a_tan_type(self):
         self._challenge_responses()
