@@ -248,16 +248,17 @@ def test_recurring_total_leaves_out_savings_plans_and_card_settlements():
 
 
 def test_recurring_finds_payments_without_a_counterparty():
+    # Shapes seen live (2027-01): securities purchases and bank fees carry no name.
     import dataclasses
 
     plan = [
-        dataclasses.replace(tx, type="SECURITIES", purpose=f"Sparplan World ETF IE00B4L5Y983 Ref. 4711{i}")
+        dataclasses.replace(tx, type="SECURITIES", purpose=f"Example World ETF Acc 4711{i} ISIN IE00B4L5Y983")
         for i, tx in enumerate(_monthly(None, ["-50.01", "-49.98", "-50", "-50.02", "-50"]))
     ]
     fee = [dataclasses.replace(tx, purpose=f"Entgelt 0{i}/2026") for i, tx in enumerate(_monthly(None, ["-4.90"] * 5))]
     result = _recurring(plan + fee)
     assert {p.counterparty: p.kind for p in result.payments} == {
-        "Sparplan World ETF IE00B4L5Y983 Ref.": "investment",
+        "Example World ETF Acc ISIN IE00B4L5Y983": "investment",
         "Entgelt": None,
     }
     assert result.yearly_cost == Decimal("-58.80")
