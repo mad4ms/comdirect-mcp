@@ -12,7 +12,8 @@ tasks, reference for facts, and explanations for background.
 Using the server:
 
 - [Get comdirect API access](how-to/get-comdirect-api-access.md)
-- [Manage credentials](how-to/manage-credentials.md): OS keychain, VS Code inputs, environment, `.env`
+- [Install and update](how-to/install-and-update.md): fixed versions, updates, switching from `uvx`
+- [Manage credentials](how-to/manage-credentials.md): OS keychain, environment, `.env`
 - [Configure MCP clients](how-to/configure-mcp-clients.md): Claude Desktop, Claude Code, VS Code, LM Studio, Ollama, others
 - [Use a local model](how-to/use-a-local-model.md)
 - [Categorize transactions](how-to/categorize-transactions.md): local category rules for spending summaries

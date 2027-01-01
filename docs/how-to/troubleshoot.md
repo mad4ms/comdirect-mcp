@@ -32,7 +32,7 @@ Code via `/mcp`, VS Code in the *Output* panel (*MCP: List Servers → Show Outp
 
 | Symptom | Fix |
 | --- | --- |
-| Client cannot start the server (`uvx: command not found`) | Use the absolute path to `uvx` in the client config |
+| Client cannot start the server (`comdirect-mcp: command not found`) | Use the absolute path in the client config (`which comdirect-mcp`); if your shell does not find it either, run `uv tool update-shell` |
 | `No usable OS keychain` when running `configure` | No keychain backend (e.g. Linux without desktop session); use environment variables |
 | macOS asks whether Python may access the Keychain | Choose *Always Allow* for the interpreter that runs the server |
 | The assistant does not use the tools | Check the server is enabled in the client and the model supports tool calling |

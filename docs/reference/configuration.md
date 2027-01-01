@@ -13,7 +13,8 @@
 | `comdirect-mcp --version` | Prints the version |
 | `python -m comdirect_mcp [...]` | Same as `comdirect-mcp [...]` |
 
-Run without installing: `uvx comdirect-mcp@0.7.0 [...]`.
+Installation: [Install and update](../how-to/install-and-update.md). Run without installing: `uvx comdirect-mcp@0.7.0 [...]`;
+the versions of the dependencies are not fixed then.
 
 ## Credentials
 

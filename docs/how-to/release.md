@@ -1,7 +1,7 @@
 # Release a new version
 
 1. Update the version in `pyproject.toml`, `server.json` (both `version` fields) and the pinned
-   `comdirect-mcp@<version>` examples in `README.md`, `SECURITY.md` and `docs/`, then run `uv lock`.
+   examples (`comdirect-mcp@<version>`, `comdirect-mcp==<version>`, `releases/download/v<version>`) in `README.md`, `SECURITY.md` and `docs/`, then run `uv lock`.
    `tests/test_packaging.py` fails if any of them disagree.
 2. Move the `Unreleased` notes in [CHANGELOG.md](../../CHANGELOG.md) to the new version.
 3. Run the checks and the live check ([Develop](develop.md)).
@@ -10,8 +10,10 @@
 The [publish workflow](../../.github/workflows/publish.yml) then:
 
 1. checks that the tag matches the package version, runs the tests (including `test_packaging.py`), builds
-2. publishes to PyPI with trusted publishing (environment `pypi`)
-3. waits until the version is visible on PyPI and publishes `server.json` to the
+2. exports `constraints.txt` from `uv.lock`, test-installs the package with it and attaches it to the release; the
+   install command in the docs needs this file. GitHub's *immutable releases* must stay off, otherwise the upload fails
+3. publishes to PyPI with trusted publishing (environment `pypi`)
+4. waits until the version is visible on PyPI and publishes `server.json` to the
    [MCP Registry](https://registry.modelcontextprotocol.io) via GitHub OIDC (namespace `io.github.mad4ms`)
 
 ### One-time setup

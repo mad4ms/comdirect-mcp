@@ -42,8 +42,12 @@ def test_server_json_declares_all_credentials():
     assert required <= declared
 
 
+# uvx comdirect-mcp@1.2.3, uv tool install comdirect-mcp==1.2.3 and the address of its constraints.txt
+PIN = re.compile(r"(?:comdirect-mcp@|comdirect-mcp==|/releases/download/v)(\d[\w.]*)")
+
+
 def test_pinned_versions_in_docs_match_project_version():
     docs = [ROOT / "README.md", ROOT / "SECURITY.md", *sorted((ROOT / "docs").rglob("*.md"))]
-    pins = {(path.name, pin) for path in docs for pin in re.findall(r"comdirect-mcp@([\w.]+)", path.read_text())}
+    pins = {(path.name, pin) for path in docs for pin in PIN.findall(path.read_text())}
     assert pins, "expected pinned install examples"
     assert {pin for _, pin in pins} == {PROJECT["version"]}, sorted(pins)

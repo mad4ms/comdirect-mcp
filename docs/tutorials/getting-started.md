@@ -6,7 +6,7 @@ about 15 minutes, most of it at comdirect.
 You will:
 
 1. get API access at comdirect,
-2. store your credentials in the OS keychain,
+2. install the server and store your credentials in the OS keychain,
 3. add the server to your MCP client,
 4. log in with your photoTAN app and ask a question.
 
@@ -17,7 +17,7 @@ You will:
 ## What you need
 
 - a comdirect account with online banking and the **photoTAN app**
-- [uv](https://docs.astral.sh/uv/getting-started/installation/) (it provides the `uvx` command)
+- [uv](https://docs.astral.sh/uv/getting-started/installation/)
 - an MCP client, for example Claude Desktop, VS Code with GitHub Copilot, LM Studio, or Ollama with ollmcp
 
 ## 1. Get API access at comdirect
@@ -33,10 +33,18 @@ Your login for the API is the same as for the online banking: **Zugangsnummer** 
 
 More details: [Get comdirect API access](../how-to/get-comdirect-api-access.md).
 
-## 2. Store your credentials in the keychain
+## 2. Install the server and store your credentials
 
 ```bash
-uvx comdirect-mcp@0.7.0 configure
+uv tool install comdirect-mcp==0.7.0 \
+  --constraints https://github.com/mad4ms/comdirect-mcp/releases/download/v0.7.0/constraints.txt
+```
+
+This fixes the versions of the server and all its dependencies until you
+[update](../how-to/install-and-update.md). Then run:
+
+```bash
+comdirect-mcp configure
 ```
 
 Enter the Client ID, Client Secret, Zugangsnummer and PIN. Secret values are not shown while you type. They are
@@ -53,14 +61,13 @@ The client only needs to know how to start the server; no credentials go into it
 {
   "mcpServers": {
     "comdirect": {
-      "command": "uvx",
-      "args": ["comdirect-mcp@0.7.0"]
+      "command": "comdirect-mcp"
     }
   }
 }
 ```
 
-Restart Claude Desktop. For other clients see [Configure MCP clients](../how-to/configure-mcp-clients.md).
+Restart Claude Desktop. If it does not find the command, use the absolute path that `which comdirect-mcp` prints. For other clients see [Configure MCP clients](../how-to/configure-mcp-clients.md).
 
 ## 4. Log in and ask
 

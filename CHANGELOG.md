@@ -39,6 +39,9 @@ All notable changes to this project are documented here. The format follows
   `kind`.
 - `get_depot_positions` returns the profit/loss since purchase without `verbose`.
 - pypdf 7 is supported.
+- The recommended installation is `uv tool install` with the `constraints.txt` attached to each release, which fixes the
+  versions of all dependencies. `uvx` keeps working, but pins only this package.
+- Documentation: VS Code setup for Copilot's `mcp-config.json`; the README is restructured and its links work on PyPI.
 
 ### Fixed
 

@@ -12,7 +12,7 @@ Where you get the values: [Get comdirect API access](get-comdirect-api-access.md
 ## Recommended: OS keychain
 
 ```bash
-uvx comdirect-mcp@0.7.0 configure     # or: comdirect-mcp configure
+comdirect-mcp configure
 ```
 
 - Prompts for the four values; Client Secret and PIN are not echoed.
@@ -23,37 +23,11 @@ uvx comdirect-mcp@0.7.0 configure     # or: comdirect-mcp configure
 Remove them again:
 
 ```bash
-uvx comdirect-mcp@0.7.0 configure --delete
+comdirect-mcp configure --delete
 ```
 
 On macOS, the Keychain may ask once whether the Python interpreter may read the entries; choose *Always Allow*.
 On a Linux machine without a desktop session there is usually no keychain; use one of the options below.
-
-## VS Code: input variables
-
-VS Code can prompt for secrets and keep them in its secure storage instead of `mcp.json`:
-
-```json
-{
-  "inputs": [
-    {"type": "promptString", "id": "comdirect-client-secret", "description": "comdirect Client Secret", "password": true},
-    {"type": "promptString", "id": "comdirect-pin", "description": "comdirect PIN", "password": true}
-  ],
-  "servers": {
-    "comdirect": {
-      "type": "stdio",
-      "command": "uvx",
-      "args": ["comdirect-mcp@0.7.0"],
-      "env": {
-        "COMDIRECT_CLIENT_ID": "User_...",
-        "COMDIRECT_USERNAME": "...",
-        "COMDIRECT_CLIENT_SECRET": "${input:comdirect-client-secret}",
-        "COMDIRECT_PASSWORD": "${input:comdirect-pin}"
-      }
-    }
-  }
-}
-```
 
 ## Environment variables in the client config
 
@@ -71,7 +45,8 @@ COMDIRECT_ENV_FILE=/path/to/comdirect.env comdirect-mcp
 ```
 
 For development and the [Python library](use-the-python-library.md): copy `.env.example` to `.env` (git-ignored).
-The examples load it themselves; this repository's `.vscode/mcp.json` passes it to the server via `envFile`.
+The examples load it themselves; this repository's `.vscode/mcp.json` passes it to the server via `envFile`
+(VS Code's deprecated *Local* format, for development only).
 Prefer the keychain wherever possible - a dotenv file keeps the PIN in plain text.
 
 ## Rotate or revoke

@@ -33,12 +33,14 @@ Only the latest release is supported with fixes.
   untrusted in its instructions, but no model is immune.
 - **Personal data.** IBANs (also inside texts) and account numbers are masked by default, names only on request
   (`COMDIRECT_MCP_MASK_NAMES`); amounts and other personal data in payment texts and documents are not.
-- **Supply chain.** Pin the version you run (for example `uvx comdirect-mcp@0.7.0`) instead of
-  always pulling the latest release, and review changes before upgrading.
+- **Supply chain.** `uvx comdirect-mcp@0.7.0` pins this package, but not its dependencies. Install it with the
+  `constraints.txt` of the release instead ([Install and update](docs/how-to/install-and-update.md)), and review changes
+  before upgrading.
 
 ## Safeguards in this repository
 
 - Secret scanning with gitleaks in CI and as a pre-commit hook.
 - GitHub Actions pinned to commit SHAs, minimal workflow permissions, Dependabot updates.
-- Releases via PyPI trusted publishing (OIDC), no long-lived tokens.
+- Releases via PyPI trusted publishing (OIDC), no long-lived tokens; each release has a `constraints.txt` with the tested
+  dependency versions.
 - Tests never touch the real API; `scripts/live_check.py` prints structure only, never values.
