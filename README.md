@@ -77,13 +77,13 @@ You need [uv](https://docs.astral.sh/uv/), comdirect API access
 ([Client ID and Secret](docs/how-to/get-comdirect-api-access.md)) and photoTAN Push as default TAN method.
 
 ```bash
-uvx comdirect-mcp@0.6.1 configure   # stores your credentials in the OS keychain
+uvx comdirect-mcp@0.7.0 configure   # stores your credentials in the OS keychain
 ```
 
 Add the server to your client, e.g. Claude Code:
 
 ```bash
-claude mcp add --transport stdio --scope user comdirect -- uvx comdirect-mcp@0.6.1
+claude mcp add --transport stdio --scope user comdirect -- uvx comdirect-mcp@0.7.0
 ```
 
 or Claude Desktop, LM Studio and others:
@@ -93,7 +93,7 @@ or Claude Desktop, LM Studio and others:
   "mcpServers": {
     "comdirect": {
       "command": "uvx",
-      "args": ["comdirect-mcp@0.6.1"]
+      "args": ["comdirect-mcp@0.7.0"]
     }
   }
 }
