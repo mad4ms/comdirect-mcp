@@ -221,6 +221,14 @@ async def catalog(client, label):
     return tools
 
 
+def unnamed_by_type(transactions):
+    """Type -> [with counterparty, without]: payments without a name cannot be recognised as recurring."""
+    counts = {}
+    for tx in transactions:
+        counts.setdefault(tx.get("type", "(none)"), [0, 0])["counterparty" not in tx] += 1
+    return dict(sorted(counts.items()))
+
+
 async def offline():
     for mode in ("auto", "legacy"):
         with open(os.devnull, "w") as errlog:
@@ -654,18 +662,25 @@ async def live():
                                             <= Decimal("0.005") * (len(group["positions"]) + 1),
                                         )
                             performance = await invoke(
-                                client, "summarize_depot_performance", {"depot_id": depot["id"]}
+                                client,
+                                "summarize_depot_performance",
+                                # The default starts on January 1, which leaves almost no sales early in the year.
+                                {"depot_id": depot["id"], "min_booking_date": "2000-01-01"},
                             )
                             if performance:
+                                first = performance.get("first_movement")
                                 print(
-                                    "INFO performance: first movement year="
-                                    + str(performance.get("first_movement"))[:4]
+                                    "INFO performance: history days="
+                                    + str((today - date.fromisoformat(first)).days if first else None)
                                     + ", return available="
                                     + str("return_percent" in performance)
                                     + ", sales="
                                     + str(performance["sales_count"])
                                     + ", without gain="
-                                    + str(performance["sales_without_gain"]),
+                                    + str(performance["sales_without_gain"])
+                                    # The part in parentheses names securities.
+                                    + ", no return because="
+                                    + str(performance.get("return_unavailable")).split(" (")[0],
                                     flush=True,
                                 )
                                 check(
@@ -690,6 +705,25 @@ async def live():
                                 + str(sum("instrument_name" not in p for p in positions["positions"])),
                                 flush=True,
                             )
+                for index, account in enumerate((accounts or {}).get("accounts", [])):
+                    if not account.get("id"):
+                        continue
+                    history = await invoke(
+                        client,
+                        "list_transactions",
+                        {
+                            "account_id": account["id"],
+                            "transaction_direction": "OUTGOING",
+                            "min_booking_date": (today - timedelta(days=180)).isoformat(),
+                            "limit": 2000,
+                        },
+                    )
+                    if history:
+                        print(
+                            f"INFO account index {index}, money out by type [named, unnamed]="
+                            + str(unnamed_by_type(history["transactions"])),
+                            flush=True,
+                        )
                 recurring = await invoke(client, "find_recurring_payments")
                 if recurring:
                     kinds = [p.get("kind", "contract") for p in recurring["payments"]]
