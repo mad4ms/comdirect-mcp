@@ -34,6 +34,14 @@ def memory_keyring():
 
 
 @pytest.fixture(autouse=True)
+def login_state_file(tmp_path, monkeypatch):
+    """Points the login counters to a temporary file, never to the user's real ones."""
+    path = tmp_path / "state" / "login.json"
+    monkeypatch.setenv("COMDIRECT_MCP_LOGIN_STATE", str(path))
+    return path
+
+
+@pytest.fixture(autouse=True)
 def categories_file(tmp_path, monkeypatch):
     """Points the category rules to a temporary file (not created), never to the user's real config."""
     path = tmp_path / "categories.toml"

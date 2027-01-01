@@ -6,6 +6,63 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2027-01-01
+
+### Breaking
+
+- `login` asks comdirect every second whether the push was approved and completes the login itself, without a dialog.
+  If the approval does not arrive within 45 seconds, it returns `waiting_for_approval`, and the new tool `confirm_login`
+  completes the login after the user has said that they approved the push. `COMDIRECT_MCP_PUSH_TAN_WAIT` is gone.
+
+### Added
+
+- `comdirect-mcp reset-login-limit` allows logins again after the server stopped them.
+- Demo mode (`comdirect-mcp --demo` or `COMDIRECT_MCP_DEMO=1`): every tool, resource and prompt works with
+  realistic, invented data of a fictitious customer - accounts, six months of transactions with subscriptions and
+  standing orders, a depot with order book, and postbox PDFs. No credentials, no TAN, no network. For demo videos
+  and trying the server without a comdirect account.
+- `ComdirectClient.push_status()`: whether a push TAN was approved.
+- `DemoComdirectClient`: the same interface as `ComdirectClient`, with the demo data, for scripts and tests.
+- `list_transactions`: `search` (counterparty and payment reference), `min_amount`, `max_amount`.
+  `summarize_transactions`: `search`.
+- `list_investment_income`: dividends and interest credited to the accounts, with totals.
+- `summarize_depot_performance`: realised gains (first in, first out), unrealised gains and money-weighted return of a
+  depot. Estimates; figures the movements do not support are left out with a reason.
+- `search_documents`: full-text search in postbox documents that returns snippets. Unread documents are skipped unless
+  `include_unread` is set, because opening marks them as read.
+- `list_documents`: filters `name_contains`, `min_date`, `max_date`, `unread_only`.
+
+### Changed
+
+- The JSON text of tool results has no whitespace any more, which saves about 30 % of its tokens.
+- `find_recurring_payments`: `yearly_cost` no longer includes savings plans and card settlements; they are marked with
+  `kind`.
+- `get_depot_positions` returns the profit/loss since purchase without `verbose`.
+- pypdf 7 is supported.
+- The recommended installation is `uv tool install` with the `constraints.txt` attached to each release, which fixes the
+  versions of all dependencies. `uvx` keeps working, but pins only this package.
+- Documentation: VS Code setup for Copilot's `mcp-config.json`; the README is restructured and its links work on PyPI.
+
+### Fixed
+
+- `find_recurring_payments` missed subscriptions when the same company collected a second one or a single purchase.
+- `find_recurring_payments` missed payments for which the bank names no counterparty; they are grouped by their text.
+- `list_transactions` with `transaction_direction="OUTGOING"` returned nothing, because the bank's own filter does not
+  work. The direction is now filtered locally.
+- HTTP requests had no timeout, so a silent server blocked the login and all other tools.
+- A connection failure while a TAN challenge is requested now counts towards the limit of unconfirmed challenges,
+  since comdirect may have counted it.
+
+### Security
+
+- `confirm_login` checks the approval first, so confirming too early no longer counts as a failed confirmation.
+- The count of unconfirmed TAN challenges is kept on disk. In memory it started at zero with every server process, so
+  several client sessions could reach comdirect's lock. The server also stops after two failed confirmations and after
+  rejected credentials.
+- An HTTP allowlist (`gate.py`) blocks every request that is not a login or read operation, and redirects are not
+  followed.
+- IBANs inside payment texts and document texts are masked; `COMDIRECT_MCP_UNMASK_IBANS` turns this off as well.
+
 ## [0.6.1] - 2026-10-13
 
 ### Changed
@@ -229,7 +286,8 @@ Compared against comdirect's PDF documentation (*REST API – Schnittstellenspez
 
 - Initial release: OAuth + 2FA login, accounts, transactions, depots.
 
-[Unreleased]: https://github.com/mad4ms/comdirect-mcp/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/mad4ms/comdirect-mcp/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/mad4ms/comdirect-mcp/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/mad4ms/comdirect-mcp/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/mad4ms/comdirect-mcp/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/mad4ms/comdirect-mcp/compare/v0.5.0...v0.5.1

@@ -9,7 +9,7 @@ version, not a guarantee that the bank has added no operations since then.
 
 | Specification section | Python client | MCP tool / behavior |
 | --- | --- | --- |
-| 2.1-2.5: OAuth, session status, session TAN and secondary token | `login`, `start_login`, `complete_login` | `login`, explicit photoTAN push; elicitation or fallback approval window |
+| 2.1-2.5: OAuth, session status, session TAN and secondary token | `login`, `start_login`, `complete_login` | `login`, explicit photoTAN push; waits for the approval, `confirm_login` if it comes later |
 | 3.1.1: token refresh | `refresh_token`, automatic refresh before expiry | Automatic, without a new login |
 | 3.1.2: token revocation | `logout` | `logout` and shutdown cleanup |
 | 4.1.1: all account balances | `list_accounts` | `list_accounts`, including type and masked display number / IBAN |
@@ -32,7 +32,8 @@ version, not a guarantee that the bank has added no operations since then.
 The previously listed read-operation gaps in this specification baseline are implemented. This does not
 mean every response field is exposed or every response variant has been observed live. Instrument snapshots
 are bank-supplied metadata, not a real-time or historical market-data feed. Cost-indication and quote workflows
-that require POST remain excluded. Portfolio allocation and bounded PDF text are derived MCP features.
+that require POST remain excluded. Portfolio allocation, depot performance, investment income,
+document search and bounded PDF text are derived MCP features.
 
 The April 2020 specification defines card balances but no endpoint for individual card transactions.
 Account settlements/top-ups are not a substitute for a card spending ledger.

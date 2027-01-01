@@ -24,6 +24,7 @@ ROOT = str(Path(__file__).resolve().parent.parent)
 COMMAND = ROOT + "/.venv/bin/comdirect-mcp"
 EXPECTED = {
     "login",
+    "confirm_login",
     "logout",
     "list_accounts",
     "list_transactions",
@@ -40,8 +41,11 @@ EXPECTED = {
     "list_orders",
     "get_order",
     "read_document",
+    "search_documents",
+    "list_investment_income",
+    "summarize_depot_performance",
 }
-READS = EXPECTED - {"login", "logout", "read_document"}
+READS = EXPECTED - {"login", "confirm_login", "logout", "read_document", "search_documents"}
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--server-command", default=COMMAND, help="Installed comdirect-mcp executable to test")
 parser.add_argument(
@@ -63,6 +67,12 @@ parser.add_argument(
     "--depot-only", action="store_true", help="One login; check only depot movements and their filters"
 )
 parser.add_argument("--remaining-only", action="store_true", help="One login; targeted new read and document tools")
+parser.add_argument(
+    "--confirm-in-chat",
+    action="store_true",
+    help="Client without a login dialog: use confirm_login if login does not see the approval in time",
+)
+parser.add_argument("--server-log", help="File for the server log (login steps and errors, no account data)")
 options = parser.parse_args()
 if options.wait < 1 or options.refresh_wait < 0:
     parser.error("wait must be positive and refresh-wait nonnegative")
@@ -166,6 +176,7 @@ def params():
             "COMDIRECT_ENV_FILE": "",
             "COMDIRECT_MCP_UNMASK_IBANS": "false",
             "COMDIRECT_MCP_MASK_NAMES": "true",
+            **({"COMDIRECT_MCP_LOG_FILE": str(Path(options.server_log).resolve())} if options.server_log else {}),
         },
     )
 
@@ -210,6 +221,42 @@ async def catalog(client, label):
     return tools
 
 
+def unnamed_by_type(transactions):
+    """Type -> [with counterparty, without]: payments without a name cannot be recognised as recurring."""
+    counts = {}
+    for tx in transactions:
+        counts.setdefault(tx.get("type", "(none)"), [0, 0])["counterparty" not in tx] += 1
+    return dict(sorted(counts.items()))
+
+
+PURPOSE_WORDS = {
+    *("sparplan", "wertpapier", "wertpapiere", "wertpapierabrechnung", "wertpapierkauf", "abrechnung", "ausgleich"),
+    *("kauf", "ausführung", "order", "isin", "wkn", "depot", "fonds", "etf", "stk", "st", "visa", "visa-abrechnung"),
+    *("kreditkarte", "kreditkartenabrechnung", "karte", "summe", "monat", "buchung", "gebühr", "entgelt", "zinsen"),
+}
+
+
+def purpose_shape(purpose):
+    """The first words of a payment text; everything but a few banking terms is replaced, so no content leaves."""
+    shape = []
+    for word in purpose.split()[:8]:
+        plain = word.strip(".,:;/()").lower()
+        kind = (
+            "<isin>"
+            if re.fullmatch(r"[a-z]{2}[a-z0-9]{9}\d", plain)
+            else "<num>"
+            if re.search(r"\d", plain)
+            else "<w>"
+        )
+        shape.append(plain if plain in PURPOSE_WORDS else kind)
+    return " ".join(shape)
+
+
+def count(values):
+    values = list(values)
+    return {v: values.count(v) for v in sorted(set(values))}
+
+
 async def offline():
     for mode in ("auto", "legacy"):
         with open(os.devnull, "w") as errlog:
@@ -221,6 +268,9 @@ async def offline():
                     ("summarize_transactions", {"account_id": "synthetic", "min_booking_date": "2026-01-01"}),
                     ("summarize_transactions", {"min_booking_date": "2026-01-01"}),
                     ("find_recurring_payments", {}),
+                    ("list_investment_income", {}),
+                    ("summarize_depot_performance", {"depot_id": "synthetic"}),
+                    ("search_documents", {"query": "synthetic"}),
                     ("list_cards", {}),
                     ("list_depots", {}),
                     ("get_depot_positions", {"depot_id": "synthetic"}),
@@ -238,6 +288,29 @@ async def offline():
                 await invoke(client, "logout")
 
 
+async def confirm_in_chat(client):
+    """Like an assistant in a client without a dialog: ask the user, then call confirm_login once."""
+    print("PUSH TAN: approve in photoTAN; enter approved only after approval, or cancel", flush=True)
+    answer = await asyncio.to_thread(sys.stdin.readline)
+    if answer.strip().lower() != "approved":
+        return None
+    return await invoke(client, "confirm_login")
+
+
+async def log_in(client):
+    """One login: `login` waits for the approval itself; confirm_login or the dialog are only the fallback."""
+    print("LOGIN: the push is on its way, approve it in photoTAN now", flush=True)
+    result = await invoke(client, "login")
+    status = (result or {}).get("status")
+    print(f"INFO login: status={status}, dialogs={elicitations}", flush=True)
+    if status == "waiting_for_approval":
+        result = await confirm_in_chat(client)
+    if not result or result.get("status") != "logged_in":
+        print("STOP: login failed; no retry", flush=True)
+        return False
+    return check("login: at most one dialog", elicitations <= 1)
+
+
 async def live():
     calls.clear()
     today = date.today()
@@ -247,18 +320,15 @@ async def live():
         async with Client(
             stdio_client(params(), errlog=errlog),
             mode="auto",
-            elicitation_callback=approve,
+            elicitation_callback=None if options.confirm_in_chat else approve,
             read_timeout_seconds=300 if options.manual_approval else 120,
         ) as client:
             await catalog(client, "LIVE stdio")
             logged_in = False
             try:
-                login = await invoke(client, "login")
-                if not login or login.get("status") != "logged_in":
-                    print("STOP: login failed; no retry", flush=True)
+                if not await log_in(client):
                     return
                 logged_in = True
-                check("login: exactly one elicitation approval", elicitations == 1)
                 started = asyncio.get_running_loop().time()
                 accounts = await invoke(client, "list_accounts")
                 cards = await invoke(client, "list_cards")
@@ -401,7 +471,10 @@ async def live():
                         if filtered:
                             check(
                                 "transactions: " + direction + " filter",
-                                all(t.get("direction") in (expected, None) for t in filtered["transactions"]),
+                                all(t.get("direction") == expected for t in filtered["transactions"])
+                                and txdata is not None
+                                and filtered["count"]
+                                == sum(t.get("direction") == expected for t in txdata["transactions"]),
                             )
                     pending = await invoke(
                         client, "list_transactions", {"account_id": account_id, "transaction_state": "NOTBOOKED"}
@@ -626,6 +699,49 @@ async def live():
                                             # each weight is rounded to 0.01
                                             <= Decimal("0.005") * (len(group["positions"]) + 1),
                                         )
+                            performance = await invoke(
+                                client,
+                                "summarize_depot_performance",
+                                # The default starts on January 1, which leaves almost no sales early in the year.
+                                {"depot_id": depot["id"], "min_booking_date": "2000-01-01"},
+                            )
+                            movements = await invoke(
+                                client, "list_depot_transactions", {"depot_id": depot["id"], "limit": 2000}
+                            )
+                            if movements:
+                                rows = movements["transactions"]
+                                held = {p.get("isin") or p.get("wkn") for p in positions["positions"]}
+                                moved = {t.get("isin") or t.get("wkn") for t in rows}
+                                print(
+                                    f"INFO depot movements={len(rows)}"
+                                    + f", by type={count(str(t.get('type')) for t in rows)}"
+                                    + f", positions held={len(held)}, without any movement={len(held - moved)}",
+                                    flush=True,
+                                )
+                            if performance:
+                                first = performance.get("first_movement")
+                                print(
+                                    "INFO performance: history days="
+                                    + str((today - date.fromisoformat(first)).days if first else None)
+                                    + ", return available="
+                                    + str("return_percent" in performance)
+                                    + ", sales="
+                                    + str(performance["sales_count"])
+                                    + ", without gain="
+                                    + str(performance["sales_without_gain"])
+                                    # The part in parentheses names securities.
+                                    + ", no return because="
+                                    + str(performance.get("return_unavailable")).split(" (")[0],
+                                    flush=True,
+                                )
+                                check(
+                                    "performance: either a return or a reason",
+                                    ("return_percent" in performance) != ("return_unavailable" in performance),
+                                )
+                                check(
+                                    "performance: sales without gain name the problem",
+                                    all(("gain" in s) != ("problem" in s) for s in performance["sales"]),
+                                )
                             check(
                                 "positions: no unresolved special units",
                                 all(
@@ -640,6 +756,63 @@ async def live():
                                 + str(sum("instrument_name" not in p for p in positions["positions"])),
                                 flush=True,
                             )
+                for index, account in enumerate((accounts or {}).get("accounts", [])):
+                    if not account.get("id"):
+                        continue
+                    history = await invoke(
+                        client,
+                        "list_transactions",
+                        {
+                            "account_id": account["id"],
+                            "min_booking_date": (today - timedelta(days=180)).isoformat(),
+                            "limit": 2000,
+                        },
+                    )
+                    if history:
+                        outgoing = [t for t in history["transactions"] if t.get("direction") == "out"]
+                        print(
+                            f"INFO account index {index}, money out by type [named, unnamed]="
+                            + str(unnamed_by_type(outgoing)),
+                            flush=True,
+                        )
+                        print(
+                            "INFO unnamed or securities, by type and text shape="
+                            + str(
+                                count(
+                                    f"{t.get('type')}: {purpose_shape(t.get('purpose', ''))}"
+                                    for t in outgoing
+                                    if "counterparty" not in t or t.get("type") == "SECURITIES"
+                                )
+                            ),
+                            flush=True,
+                        )
+                recurring = await invoke(client, "find_recurring_payments")
+                if recurring:
+                    kinds = [f"{p.get('kind', 'contract')} ({p.get('type')})" for p in recurring["payments"]]
+                    print(
+                        "INFO recurring payments by kind=" + str({k: kinds.count(k) for k in sorted(set(kinds))}),
+                        flush=True,
+                    )
+                    counted = [p for p in recurring["payments"] if not p.get("ended") and not p.get("kind")]
+                    check(
+                        "recurring: yearly total covers active contracts only",
+                        recurring["payments_truncated"]
+                        or sum((Decimal(p["yearly_cost"]) for p in counted), Decimal(0))
+                        == Decimal(recurring["yearly_cost"]),
+                    )
+                income = await invoke(client, "list_investment_income")
+                if income:
+                    kinds = {t["kind"]: t["count"] for t in income["totals"]}
+                    print("INFO income payments by kind=" + str(kinds), flush=True)
+                    check(
+                        "income: only money in, totals match the count",
+                        all(Decimal(p["amount"]) > 0 for p in income["payments"])
+                        and sum(t["count"] for t in income["totals"]) == income["count"],
+                    )
+                # Dated in the future, so no document is opened: the call must not mark anything as read.
+                nothing = await invoke(client, "search_documents", {"query": "synthetic", "min_date": "2999-01-01"})
+                if nothing:
+                    check("document search: filter applied before opening", nothing["searched"] == 0)
                 docs = await invoke(client, "list_documents", {"limit": 10})
                 next_docs = await invoke(client, "list_documents", {"offset": 10, "limit": 1})
                 if docs and next_docs:
@@ -740,7 +913,8 @@ async def live():
                         flush=True,
                     )
                 await invoke(client, "list_accounts")
-                check("all data tools before logout exercised", calls == EXPECTED - {"logout"})
+                print("INFO tools not called=" + str(sorted(EXPECTED - {"logout"} - calls)), flush=True)
+                check("all data tools before logout exercised", calls | {"confirm_login"} == EXPECTED - {"logout"})
             finally:
                 await invoke(client, "logout")
                 result = await invoke(client, "list_accounts", error=True)
@@ -752,7 +926,7 @@ async def live():
                 )
                 await invoke(client, "logout")
                 if logged_in:
-                    check("logout: all tools exercised", calls == EXPECTED)
+                    check("logout: all tools exercised", calls | {"confirm_login"} == EXPECTED)
                 else:
                     print("SKIP data-tool coverage: login did not complete", flush=True)
     print("RESULT failures=" + str(failures), flush=True)
@@ -768,11 +942,8 @@ async def depot_live():
             read_timeout_seconds=300 if options.manual_approval else 120,
         ) as client:
             try:
-                login = await invoke(client, "login")
-                if not login or login.get("status") != "logged_in":
-                    print("STOP: login failed; no retry", flush=True)
+                if not await log_in(client):
                     return
-                check("login: exactly one elicitation approval", elicitations == 1)
                 depots = await invoke(client, "list_depots")
                 today = date.today()
                 for depot in (depots or {}).get("depots", []):
@@ -842,11 +1013,8 @@ async def remaining_live():
             stdio_client(params(), errlog=errlog), mode="auto", elicitation_callback=approve, read_timeout_seconds=300
         ) as client:
             try:
-                result = await invoke(client, "login")
-                if not result or result.get("status") != "logged_in":
-                    print("STOP: login failed; no retry", flush=True)
+                if not await log_in(client):
                     return
-                check("login: exactly one approval", elicitations == 1)
                 accounts = await invoke(client, "list_accounts")
                 eur = [a["id"] for a in (accounts or {}).get("accounts", []) if a.get("currency") == "EUR"]
                 since = (date.today() - timedelta(days=30)).isoformat()
@@ -856,7 +1024,7 @@ async def remaining_live():
                 )
                 recurring = await invoke(client, "find_recurring_payments", {})
                 if recurring:
-                    active = [p for p in recurring["payments"] if not p.get("ended")]
+                    active = [p for p in recurring["payments"] if not p.get("ended") and not p.get("kind")]
                     check(
                         "recurring: yearly total matches active payments",
                         recurring["payments_truncated"]

@@ -8,6 +8,8 @@ from datetime import date
 from functools import partial
 from typing import Any
 
+import urllib3
+
 from ._openapi import ApiClient, Configuration
 from ._openapi.api.banking_api import BankingApi
 from ._openapi.api.brokerage_api import BrokerageApi
@@ -43,6 +45,7 @@ from .domain.models import (
     WealthOverview,
 )
 from .exceptions import AuthenticationError, DataError, TransactionFilterError
+from .gate import TIMEOUT, check_request
 from .utils import request_id
 
 logger = logging.getLogger(__name__)
@@ -73,6 +76,7 @@ class ComdirectApiClient(ApiClient):
         post_params=None,
         _request_timeout=None,
     ):
+        check_request(method, url)
         if header_params is None:
             header_params = {}
 
@@ -103,12 +107,55 @@ class ComdirectApiClient(ApiClient):
             header_params=header_params,
             body=body,
             post_params=post_params,
-            _request_timeout=_request_timeout,
+            _request_timeout=_request_timeout or TIMEOUT,
         )
 
 
 # The account transaction API returns the bookings of this many days only (seen live; not in the specification).
 ACCOUNT_HISTORY_DAYS = 180
+
+
+def transaction_filter(
+    transaction_state: str | None,
+    transaction_direction: str | None,
+    min_booking_date: str | None,
+    max_booking_date: str | None,
+) -> tuple[Callable[[Transaction], bool], date | None]:
+    """Validates the transaction filters; returns the local filter and the lower date."""
+    try:
+        lower = date.fromisoformat(min_booking_date) if min_booking_date else None
+        upper = date.fromisoformat(max_booking_date) if max_booking_date else None
+    except ValueError as error:
+        raise TransactionFilterError("Booking-date filters must be YYYY-MM-DD dates.") from error
+    if lower and upper and lower > upper:
+        raise TransactionFilterError("min_booking_date must be on or before max_booking_date.")
+    if transaction_state == "NOTBOOKED" and (lower or upper):
+        raise TransactionFilterError("Pending transactions have no booking date; omit booking-date filters.")
+    directions = {
+        "INCOMING": "CREDIT",
+        "OUTGOING": "DEBIT",
+        "CREDIT": "CREDIT",
+        "DEBIT": "DEBIT",
+        "CREDIT_AND_DEBIT": "CREDIT_AND_DEBIT",
+    }
+    if transaction_direction is not None and transaction_direction not in directions:
+        raise TransactionFilterError("Use INCOMING or OUTGOING as transaction_direction.")
+    direction = directions.get(transaction_direction) if transaction_direction else None
+
+    def matches(tx: Transaction) -> bool:
+        if lower or upper:
+            if tx.booking_date is None:
+                raise TransactionFilterError("A transaction has no booking date; omit booking-date filters.")
+            if (lower and tx.booking_date < lower) or (upper and tx.booking_date > upper):
+                return False
+        if direction in ("CREDIT", "DEBIT"):
+            if tx.amount is None:
+                raise TransactionFilterError("A transaction has no amount; omit the direction filter.")
+            if (direction == "CREDIT" and tx.amount <= 0) or (direction == "DEBIT" and tx.amount >= 0):
+                return False
+        return True
+
+    return matches, lower
 
 
 class ComdirectClient:
@@ -127,7 +174,8 @@ class ComdirectClient:
         self._cache_lock = threading.Lock()
 
         # Initialize OpenAPI client with default configuration
-        config = Configuration(host="https://api.comdirect.de/api")
+        # Reads are retried once; redirects are not followed, so the gate sees every request.
+        config = Configuration(host="https://api.comdirect.de/api", retries=urllib3.Retry(total=1, redirect=False))
         # Session id and token are provided lazily, so a refreshed token is picked up by every request.
         self._api_client = ComdirectApiClient(
             session_id_provider=lambda: self._session_id,
@@ -156,6 +204,10 @@ class ComdirectClient:
         `tan_type` requests a TAN method ("P_TAN_PUSH", "P_TAN", "M_TAN"); default is the account's preferred one.
         """
         return self._auth.start(tan_type)
+
+    def push_status(self, challenge: TanChallenge) -> str | None:
+        """Whether a push TAN was approved ("PENDING", "AUTHENTICATED"); None if comdirect does not say."""
+        return self._auth.push_status(challenge)
 
     def complete_login(self, challenge: TanChallenge, tan: str = ""):
         """Second half of a two-step login. Pass an empty TAN for an approved push TAN."""
@@ -280,38 +332,9 @@ class ComdirectClient:
         Iterates over all transactions for an account, handling pagination automatically.
         Note: The API only supports paging for 'BOOKED' transactions.
         """
-        try:
-            lower = date.fromisoformat(min_booking_date) if min_booking_date else None
-            upper = date.fromisoformat(max_booking_date) if max_booking_date else None
-        except ValueError as error:
-            raise TransactionFilterError("Booking-date filters must be YYYY-MM-DD dates.") from error
-        if lower and upper and lower > upper:
-            raise TransactionFilterError("min_booking_date must be on or before max_booking_date.")
-        if transaction_state == "NOTBOOKED" and (lower or upper):
-            raise TransactionFilterError("Pending transactions have no booking date; omit booking-date filters.")
-        directions = {
-            "INCOMING": "CREDIT",
-            "OUTGOING": "DEBIT",
-            "CREDIT": "CREDIT",
-            "DEBIT": "DEBIT",
-            "CREDIT_AND_DEBIT": "CREDIT_AND_DEBIT",
-        }
-        if transaction_direction is not None and transaction_direction not in directions:
-            raise TransactionFilterError("Use INCOMING or OUTGOING as transaction_direction.")
-        api_direction = directions.get(transaction_direction) if transaction_direction else None
-
-        def matches(tx: Transaction) -> bool:
-            if lower or upper:
-                if tx.booking_date is None:
-                    raise TransactionFilterError("A transaction has no booking date; omit booking-date filters.")
-                if (lower and tx.booking_date < lower) or (upper and tx.booking_date > upper):
-                    return False
-            if api_direction in ("CREDIT", "DEBIT"):
-                if tx.amount is None:
-                    raise TransactionFilterError("A transaction has no amount; omit the direction filter.")
-                if (api_direction == "CREDIT" and tx.amount <= 0) or (api_direction == "DEBIT" and tx.amount >= 0):
-                    return False
-            return True
+        matches, lower = transaction_filter(
+            transaction_state, transaction_direction, min_booking_date, max_booking_date
+        )
 
         if transaction_state not in (None, "BOOKED"):
             res = self._get_account_transactions_page(
@@ -319,13 +342,13 @@ class ComdirectClient:
                 with_account=with_account,
                 paging_first=paging_first,
                 transaction_state=transaction_state,
-                transaction_direction=api_direction,
                 min_booking_date=min_booking_date,
                 max_booking_date=max_booking_date,
             )
             yield from filter(matches, (map_transaction(value, account_id) for value in res.values or []))
             return
 
+        # The bank's transactionDirection filter is not used: seen live, DEBIT returned no money out at all.
         # The API has no booking-date filter. Booked transactions come newest first, so paging stops at the first
         # page that is entirely older than `lower` - but only while every date seen so far was in that order.
         offset = paging_first or 0
@@ -333,14 +356,13 @@ class ComdirectClient:
         previous: date | None = None
         while True:
             res = self._cached(
-                ("transactions", account_id, with_account, offset, api_direction),
+                ("transactions", account_id, with_account, offset),
                 partial(
                     self._get_account_transactions_page,
                     account_id=account_id,
                     with_account=with_account,
                     paging_first=offset,
                     transaction_state="BOOKED",
-                    transaction_direction=api_direction,
                     min_booking_date=min_booking_date,
                     max_booking_date=max_booking_date,
                 ),
@@ -367,7 +389,6 @@ class ComdirectClient:
         with_account: bool,
         paging_first: int,
         transaction_state: str | None,
-        transaction_direction: str | None,
         min_booking_date: str | None,
         max_booking_date: str | None,
     ):
@@ -375,8 +396,6 @@ class ComdirectClient:
         query_params: list[tuple[str, Any]] = []
         if transaction_state is not None:
             query_params.append(("transactionState", transaction_state))
-        if transaction_direction is not None:
-            query_params.append(("transactionDirection", transaction_direction))
         if paging_first is not None:
             query_params.append(("paging-first", paging_first))
         if with_attr:

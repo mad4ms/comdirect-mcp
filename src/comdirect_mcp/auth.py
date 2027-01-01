@@ -1,6 +1,7 @@
 import base64
 import json
 import logging
+import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -8,7 +9,8 @@ from typing import Any
 
 import requests
 
-from .exceptions import AuthenticationError, TanError
+from .exceptions import AuthenticationError, ChallengeStateUnknownError, CredentialsRejectedError, TanError
+from .gate import HOST, GatedSession, is_allowed
 from .utils import request_id
 
 logger = logging.getLogger(__name__)
@@ -23,6 +25,18 @@ class TanChallenge:
     session_id: str
     challenge: str | None = None  # base64 PNG for P_TAN
     primary_token: str = field(default="", repr=False)
+    status_url: str | None = field(default=None, repr=False)  # push only, see Authenticator.push_status()
+
+
+def _status_url(link: Any) -> str | None:
+    """
+    The URL that tells whether a push was approved. Seen live in the challenge header, not in the API documentation.
+    """
+    href = link.get("href") if isinstance(link, dict) else None
+    if not isinstance(href, str) or href.startswith("//") or str(link.get("method") or "GET").upper() != "GET":
+        return None
+    url = f"https://{HOST}{href}" if href.startswith("/") else href
+    return url if is_allowed("GET", url) else None
 
 
 class Authenticator:
@@ -56,7 +70,7 @@ class Authenticator:
         self._sms_cb = sms_tan_cb
         self._push_cb = push_tan_cb
 
-        self._session = requests.Session()
+        self._session: requests.Session = GatedSession()
 
     def authenticate(self) -> tuple[str, dict[str, Any]]:
         """
@@ -101,6 +115,26 @@ class Authenticator:
 
         logger.info("Authentication successful")
         return challenge.session_id, secondary_token
+
+    def push_status(self, challenge: TanChallenge) -> str | None:
+        """
+        Asks comdirect whether a push TAN was approved: "PENDING" or "AUTHENTICATED". Confirms nothing, so it does not
+        count as a TAN attempt. None if comdirect offers no status or does not answer properly.
+        """
+        if not challenge.status_url:
+            return None
+        headers = self._session_headers(challenge.primary_token, challenge.session_id)
+        del headers["Content-Type"]
+        try:
+            response = self._session.get(challenge.status_url, headers=headers)
+            status = response.json().get("status") if response.status_code == 200 else None
+        except (requests.RequestException, ValueError, AttributeError) as e:
+            logger.warning("Push status request failed (%s)", type(e).__name__)
+            return None
+        if isinstance(status, str) and re.fullmatch(r"[A-Z_]{1,40}", status):
+            return status
+        logger.warning("No push status in the answer (HTTP %s)", response.status_code)
+        return None
 
     def refresh(self, refresh_token: str) -> dict[str, Any]:
         """Exchanges a refresh token for a new access/refresh token pair. The session stays the same."""
@@ -165,7 +199,12 @@ class Authenticator:
             data=payload,
         )
 
-        self._handle_error(response, "Primary OAuth failed")
+        try:
+            self._handle_error(response, "Primary OAuth failed")
+        except AuthenticationError as e:
+            if response.status_code in (400, 401) and re.search(r"\((invalid_grant|invalid_client)\)$", str(e)):
+                raise CredentialsRejectedError(str(e)) from e
+            raise
         return response.json()["access_token"]
 
     def _create_session(self, token: str) -> str:
@@ -197,18 +236,23 @@ class Authenticator:
         """Step 3a: trigger the 2FA challenge for the session."""
         logger.debug("Validating session (2FA challenge)")
 
-        response = self._session.post(
-            f"{self.SESSION_URL}/{session_id}/validate",
-            headers={
-                **self._session_headers(token, session_id),
-                **({"x-once-authentication-info": json.dumps({"typ": tan_type})} if tan_type else {}),
-            },
-            json={
-                "identifier": session_id,
-                "sessionTanActive": True,
-                "activated2FA": True,
-            },
-        )
+        try:
+            response = self._session.post(
+                f"{self.SESSION_URL}/{session_id}/validate",
+                headers={
+                    **self._session_headers(token, session_id),
+                    **({"x-once-authentication-info": json.dumps({"typ": tan_type})} if tan_type else {}),
+                },
+                json={
+                    "identifier": session_id,
+                    "sessionTanActive": True,
+                    "activated2FA": True,
+                },
+            )
+        except requests.RequestException as e:
+            raise ChallengeStateUnknownError(
+                "The connection failed while the TAN challenge was requested. comdirect may have started it."
+            ) from e
         self._handle_error(response, "Session validation init failed", expected_codes=[201])
 
         challenge_header = response.headers.get("x-once-authentication-info")
@@ -216,7 +260,10 @@ class Authenticator:
             raise AuthenticationError("Missing x-once-authentication-info header in response")
 
         auth_info = json.loads(challenge_header)
-        logger.info("Received 2FA challenge of type: %s", auth_info.get("typ"))
+        # Names only: they show whether comdirect offers more than documented, e.g. a status link.
+        logger.info("Received 2FA challenge of type: %s, fields: %s", auth_info.get("typ"), sorted(auth_info))
+        status_url = _status_url(auth_info.get("link"))
+        logger.info("Push status link usable: %s", status_url is not None)
 
         return TanChallenge(
             id=auth_info["id"],
@@ -224,6 +271,7 @@ class Authenticator:
             session_id=session_id,
             challenge=auth_info.get("challenge"),
             primary_token=token,
+            status_url=status_url,
         )
 
     def _confirm_challenge(self, challenge: TanChallenge, tan: str) -> None:

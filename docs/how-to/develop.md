@@ -23,6 +23,9 @@ src/comdirect_mcp/
 ├── credentials.py     # credential lookup: environment, OS keychain, .env
 ├── client.py          # ComdirectClient: API calls, token refresh
 ├── auth.py            # OAuth + session + 2FA flow (start/complete/refresh)
+├── login_guard.py     # login counters on disk, against locking the online access
+├── gate.py            # read-only allowlist and timeouts for every HTTP request
+├── performance.py     # realised gains and return from depot movements
 ├── domain/            # frozen dataclasses and mappers from the generated models
 ├── utils.py           # interactive TAN callbacks for scripts
 ├── exceptions.py
@@ -75,7 +78,10 @@ Mocks only prove what we assumed about the API. Before a release, run the live c
 uv run python scripts/live_check.py      # waits 20 s for the push approval; pass another number to change it
 ```
 
-It uses the same credential lookup as the server (keychain or environment recommended; dotenv requires
+`scripts/live_stdio_check.py` goes further: it runs every tool through the installed command. With `--confirm-in-chat` it
+behaves like a client without a login dialog, in case comdirect does not report the approval. It sends one push TAN and never retries.
+
+Both use the same credential lookup as the server (keychain or environment recommended; dotenv requires
 `COMDIRECT_ENV_FILE`). It logs in (one push TAN, no retry), calls the tools through an in-process MCP client,
 forces a token refresh
 and logs out. It prints structure only - counts, which fields are set, format checks - never amounts, ids,

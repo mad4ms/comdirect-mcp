@@ -1,5 +1,6 @@
 import base64
 import dataclasses
+import json
 import logging
 from datetime import date
 from decimal import Decimal
@@ -13,7 +14,8 @@ from mcp.types import ElicitResult
 from comdirect_mcp import server as mcp_server
 from comdirect_mcp.auth import TanChallenge
 from comdirect_mcp.domain.models import Account, AccountHolder, Transaction
-from comdirect_mcp.exceptions import AuthenticationError
+from comdirect_mcp.exceptions import AuthenticationError, CredentialsRejectedError
+from comdirect_mcp.login_guard import MAX_FAILED_CONFIRMATIONS, MAX_UNCONFIRMED_CHALLENGES
 
 CREDENTIALS = {
     "COMDIRECT_CLIENT_ID": "cid",
@@ -128,23 +130,43 @@ async def test_login_not_approved_in_form(comdirect):
 
 
 @pytest.mark.anyio
-async def test_login_without_elicitation_waits_for_push(comdirect, monkeypatch):
-    monkeypatch.setattr(mcp_server, "PUSH_TAN_FALLBACK_WAIT", 0)
-    async with Client(mcp_server.mcp) as client:
-        result = await client.call_tool("login", {})
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_login_without_dialog_is_completed_by_confirm_login(comdirect, mode):
+    async with Client(mcp_server.mcp, mode=mode) as client:
+        waiting = await client.call_tool("login", {})
+        assert waiting.structured_content["status"] == "waiting_for_approval"
+        assert "confirm_login" in waiting.structured_content["next"]
+        comdirect.complete_login.assert_not_called()
+        # A repeated call must not send a second push.
+        assert (await client.call_tool("login", {})).structured_content["status"] == "waiting_for_approval"
+        comdirect.start_login.assert_called_once_with(tan_type="P_TAN_PUSH")
+        done = await client.call_tool("confirm_login", {})
+        again = await client.call_tool("confirm_login", {})
 
-    assert not result.is_error, result.content
+    assert done.structured_content == {"status": "logged_in"}
     comdirect.complete_login.assert_called_once_with(PUSH_CHALLENGE)
+    assert again.is_error
+
+
+@pytest.mark.anyio
+async def test_expired_login_cannot_be_confirmed(comdirect, monkeypatch):
+    async with Client(mcp_server.mcp) as client:
+        await client.call_tool("login", {})
+        monkeypatch.setattr(mcp_server, "PENDING_LOGIN_TTL", 0)
+        result = await client.call_tool("confirm_login", {})
+    assert result.is_error and "expired" in result.content[0].text
+    comdirect.complete_login.assert_not_called()
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
-async def test_login_skip_elicitation_waits_instead_of_asking(comdirect, monkeypatch, mode):
-    monkeypatch.setattr(mcp_server, "PUSH_TAN_FALLBACK_WAIT", 0)
+async def test_login_skip_elicitation_uses_confirm_login(comdirect, monkeypatch, mode):
     monkeypatch.setattr(mcp_server, "SKIP_ELICITATION", True)
     async with Client(mcp_server.mcp, mode=mode, elicitation_callback=decline) as client:
-        result = await client.call_tool("login", {})
+        waiting = await client.call_tool("login", {})
+        result = await client.call_tool("confirm_login", {})
 
+    assert waiting.structured_content["status"] == "waiting_for_approval"
     assert not result.is_error, result.content
     comdirect.complete_login.assert_called_once_with(PUSH_CHALLENGE)
 
@@ -152,13 +174,14 @@ async def test_login_skip_elicitation_waits_instead_of_asking(comdirect, monkeyp
 @pytest.mark.anyio
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
 @pytest.mark.parametrize("answer", [decline, cancel])
-async def test_instant_decline_by_the_client_falls_back_to_the_approval_window(comdirect, monkeypatch, mode, answer):
+async def test_instant_decline_by_the_client_falls_back_to_confirm_login(comdirect, monkeypatch, mode, answer):
     # Claude Code 2.1.296 declares form elicitation but declines within milliseconds, without showing the dialog.
     monkeypatch.setattr(mcp_server, "INSTANT_ANSWER_SECONDS", 5)
-    monkeypatch.setattr(mcp_server, "PUSH_TAN_FALLBACK_WAIT", 0)
     async with Client(mcp_server.mcp, mode=mode, elicitation_callback=answer) as client:
-        result = await client.call_tool("login", {})
+        waiting = await client.call_tool("login", {})
+        result = await client.call_tool("confirm_login", {})
 
+    assert waiting.structured_content["status"] == "waiting_for_approval"
     assert not result.is_error, result.content
     comdirect.start_login.assert_called_once_with(tan_type="P_TAN_PUSH")
     comdirect.complete_login.assert_called_once_with(PUSH_CHALLENGE)
@@ -172,6 +195,76 @@ async def test_instant_form_without_approval_is_still_respected(comdirect, monke
 
     assert result.is_error
     comdirect.complete_login.assert_not_called()
+
+
+@pytest.fixture
+def push_status(comdirect, monkeypatch):
+    """comdirect reports the approval; the test sets the answers, the last one repeats."""
+    challenge = dataclasses.replace(PUSH_CHALLENGE, status_url="https://api.comdirect.de/api/status")
+    comdirect.start_login.return_value = challenge
+    monkeypatch.setattr(mcp_server, "PUSH_POLL_SECONDS", 0)
+    monkeypatch.setattr(mcp_server, "PUSH_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(mcp_server, "CONFIRM_WAIT_SECONDS", 0)
+    answers = []
+    comdirect.push_status.side_effect = lambda _: answers.pop(0) if len(answers) > 1 else answers[0]
+    return answers
+
+
+async def no_dialog(context, params):
+    raise AssertionError("no dialog expected")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+@pytest.mark.parametrize("callback", [None, no_dialog])
+async def test_login_completes_itself_after_the_approval(comdirect, push_status, mode, callback):
+    push_status[:] = ["PENDING", "PENDING", "AUTHENTICATED"]
+    async with Client(mcp_server.mcp, mode=mode, elicitation_callback=callback) as client:
+        result = await client.call_tool("login", {})
+
+    assert result.structured_content == {"status": "logged_in"}
+    comdirect.start_login.assert_called_once()
+    comdirect.complete_login.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_confirm_login_before_the_approval_confirms_nothing(comdirect, push_status, login_state_file):
+    push_status[:] = ["PENDING"]
+    async with Client(mcp_server.mcp) as client:
+        assert (await client.call_tool("login", {})).structured_content["status"] == "waiting_for_approval"
+        early = await client.call_tool("confirm_login", {})
+        assert early.structured_content["status"] == "waiting_for_approval"
+        comdirect.complete_login.assert_not_called()
+        assert json.loads(login_state_file.read_text())["failed_confirmations"] == 0
+        push_status[:] = ["AUTHENTICATED"]
+        done = await client.call_tool("confirm_login", {})
+
+    assert done.structured_content == {"status": "logged_in"}
+    comdirect.start_login.assert_called_once()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("answer", [None, "SOMETHING_ELSE"])
+async def test_without_a_usable_status_the_user_is_asked(comdirect, push_status, answer):
+    push_status[:] = [answer]
+    async with Client(mcp_server.mcp) as client:
+        assert (await client.call_tool("login", {})).structured_content["status"] == "waiting_for_approval"
+        assert comdirect.push_status.call_count == mcp_server.MAX_STATUS_FAILURES
+        done = await client.call_tool("confirm_login", {})
+
+    assert done.structured_content == {"status": "logged_in"}
+    assert comdirect.push_status.call_count == mcp_server.MAX_STATUS_FAILURES
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_without_a_usable_status_the_dialog_is_shown(comdirect, push_status, mode):
+    push_status[:] = [None]
+    async with Client(mcp_server.mcp, mode=mode, elicitation_callback=approve()) as client:
+        result = await client.call_tool("login", {})
+
+    assert result.structured_content == {"status": "logged_in"}
+    assert comdirect.push_status.call_count == mcp_server.MAX_STATUS_FAILURES
 
 
 @pytest.mark.anyio
@@ -445,23 +538,23 @@ async def test_depot_positions_output_matches_schema_with_real_aggregated_shape(
 async def test_unconfirmed_challenges_stop_before_comdirect_locks_the_access(comdirect):
     # comdirect locks the online access after 5 challenges without a confirmed TAN.
     async with Client(mcp_server.mcp, elicitation_callback=decline) as client:
-        for _ in range(mcp_server.MAX_UNCONFIRMED_CHALLENGES):
+        for _ in range(MAX_UNCONFIRMED_CHALLENGES):
             assert (await client.call_tool("login", {})).is_error
         result = await client.call_tool("login", {})
 
     assert result.is_error
     assert "locks the online banking access" in result.content[0].text
-    assert comdirect.start_login.call_count == mcp_server.MAX_UNCONFIRMED_CHALLENGES
+    assert comdirect.start_login.call_count == MAX_UNCONFIRMED_CHALLENGES
 
 
 @pytest.mark.anyio
-async def test_confirmed_login_resets_the_challenge_counter(comdirect):
+async def test_confirmed_login_resets_the_challenge_counter(comdirect, login_state_file):
     async with Client(mcp_server.mcp, elicitation_callback=decline) as client:
         await client.call_tool("login", {})
     async with Client(mcp_server.mcp, elicitation_callback=approve()) as client:
         assert not (await client.call_tool("login", {})).is_error
 
-    assert mcp_server._state._unconfirmed_challenges == 0
+    assert json.loads(login_state_file.read_text())["unconfirmed_challenges"] == 0
 
 
 @pytest.mark.anyio
@@ -790,3 +883,177 @@ async def test_summary_says_when_the_period_starts_before_the_bank_history(comdi
 
     assert old.structured_content["history_starts"] == available.isoformat()
     assert "history_starts" not in recent.structured_content
+
+
+def _logged_in(comdirect):
+    comdirect.is_logged_in = True
+    mcp_server._state._client = comdirect
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_text_content_is_compact_json_of_the_structured_content(comdirect, mode):
+    _logged_in(comdirect)
+    comdirect.iter_all_transactions.side_effect = lambda **kwargs: iter([_tx(1), _tx(2)])
+    async with Client(mcp_server.mcp, mode=mode) as client:
+        result = await client.call_tool("list_transactions", {"account_id": "acc_1"})
+        tools = (await client.list_tools()).tools
+    (block,) = result.content
+    assert json.loads(block.text) == result.structured_content
+    assert "\n" not in block.text and '": ' not in block.text
+    assert all(tool.output_schema and tool.description for tool in tools)
+
+
+@pytest.mark.anyio
+async def test_list_transactions_search_and_amounts(comdirect):
+    _logged_in(comdirect)
+    txs = [_tx(1, "-9.99", "Spotify AB"), _tx(2, "-50", "REWE"), _tx(3, "50", "REWE"), _tx(4, "-9.99", "Spotify AB")]
+    comdirect.iter_all_transactions.side_effect = lambda **kwargs: iter(txs)
+
+    async with Client(mcp_server.mcp) as client:
+
+        async def amounts(**args):
+            result = await client.call_tool("list_transactions", {"account_id": "a", **args})
+            assert not result.is_error, result.content
+            return [tx["amount"] for tx in result.structured_content["transactions"]]
+
+        assert await amounts(search="spotify  ab") == ["-9.99", "-9.99"]
+        assert await amounts(search="spotify", limit=1, offset=1) == ["-9.99"]
+        assert await amounts(search="TX 2") == ["-50"]
+        assert await amounts(min_amount=10) == ["-50", "50"]
+        assert await amounts(max_amount="9.99") == ["-9.99", "-9.99"]
+        invalid = await client.call_tool("list_transactions", {"account_id": "a", "min_amount": 5, "max_amount": 1})
+        summary = await client.call_tool(
+            "summarize_transactions", {"account_id": "a", "min_booking_date": "2026-01-01", "search": "rewe"}
+        )
+    assert invalid.is_error
+    assert (summary.structured_content["count"], summary.structured_content["net"]) == (2, "0")
+
+
+@pytest.mark.anyio
+async def test_document_filters_and_search_skip_unread_documents(comdirect):
+    from comdirect_mcp.domain.models import Document
+
+    _logged_in(comdirect)
+    documents = [
+        Document("d1", "Steuerbescheinigung 2025", "2026-02-01", "text/html", False, True),
+        Document("d2", "Steuerbescheinigung 2024", "2025-02-01", "text/html", False, False),
+        Document("d3", "Finanzreport", "2026-03-01", "text/html", False, True),
+        Document("d4", "Steuer Scan", "2026-04-01", "image/png", False, True),
+    ]
+    comdirect.list_documents.side_effect = lambda paging_first, paging_count: documents[
+        paging_first : paging_first + paging_count
+    ]
+    comdirect.download_document.return_value = b"<p>IBAN DE89370400440532013000: Vorab-\npauschale\n 12 EUR</p>"
+
+    async with Client(mcp_server.mcp) as client:
+
+        async def ids(**args):
+            result = await client.call_tool("list_documents", args)
+            return [d["document_id"] for d in result.structured_content["documents"]]
+
+        assert await ids(name_contains="steuer") == ["d1", "d2", "d4"]
+        assert await ids(name_contains="steuer", limit=1, offset=1) == ["d2"]
+        assert await ids(min_date="2026-02-01", max_date="2026-03-01") == ["d1", "d3"]
+        assert await ids(unread_only=True) == ["d2"]
+        comdirect.download_document.assert_not_called()
+
+        found = await client.call_tool("search_documents", {"query": "pauschale 12", "name_contains": "steuer"})
+        assert not found.is_error, found.content
+        data = found.structured_content
+        assert (data["searched"], data["skipped_unread"], data["not_searchable"]) == (1, 1, ["Steuer Scan"])
+        assert [m["document_id"] for m in data["matches"]] == ["d1"]
+        assert "DE**...3000" in data["matches"][0]["snippets"][0] and "untrusted" in data["notice"]
+        comdirect.download_document.assert_called_once_with("d1", "text/html")
+
+        await client.call_tool("search_documents", {"query": "pauschale", "include_unread": True})
+        assert ("d2", "text/html") in [call.args for call in comdirect.download_document.call_args_list]
+
+        documents.extend(documents[:1] * 25)
+        many = await client.call_tool("search_documents", {"query": "pauschale"})
+        assert many.is_error and "at most 20" in many.content[0].text
+
+
+@pytest.mark.anyio
+async def test_connection_errors_are_actionable_tool_errors(comdirect):
+    import urllib3
+
+    _logged_in(comdirect)
+    comdirect.list_depots.side_effect = urllib3.exceptions.ReadTimeoutError(None, "https://secret/path", "timed out")
+    async with Client(mcp_server.mcp) as client:
+        result = await client.call_tool("list_depots", {})
+    assert result.is_error
+    assert "did not answer" in result.content[0].text and "secret" not in result.content[0].text
+
+
+@pytest.mark.anyio
+async def test_uncertain_challenges_count_towards_the_lock(comdirect):
+    from comdirect_mcp.exceptions import ChallengeStateUnknownError
+
+    comdirect.start_login.side_effect = ChallengeStateUnknownError("Connection failed.")
+    async with Client(mcp_server.mcp, elicitation_callback=approve()) as client:
+        for _ in range(MAX_UNCONFIRMED_CHALLENGES + 2):
+            assert (await client.call_tool("login", {})).is_error
+    assert comdirect.start_login.call_count == MAX_UNCONFIRMED_CHALLENGES
+
+
+@pytest.mark.anyio
+async def test_challenges_are_counted_across_server_restarts(comdirect, monkeypatch):
+    for _ in range(MAX_UNCONFIRMED_CHALLENGES + 2):
+        monkeypatch.setattr(mcp_server, "_state", mcp_server._ServerState())
+        async with Client(mcp_server.mcp, elicitation_callback=decline) as client:
+            result = await client.call_tool("login", {})
+    assert comdirect.start_login.call_count == MAX_UNCONFIRMED_CHALLENGES
+    assert "reset-login-limit" in result.content[0].text
+
+
+@pytest.mark.anyio
+async def test_failed_confirmations_stop_further_logins(comdirect):
+    comdirect.complete_login.side_effect = AuthenticationError("TAN confirmation failed (HTTP 400)")
+    async with Client(mcp_server.mcp) as client:
+        for _ in range(MAX_FAILED_CONFIRMATIONS + 1):
+            last = await client.call_tool("login", {})
+            await client.call_tool("confirm_login", {})
+    assert last.is_error
+    assert comdirect.start_login.call_count == MAX_FAILED_CONFIRMATIONS
+
+
+@pytest.mark.anyio
+async def test_rejected_credentials_stop_logins_until_they_are_changed(comdirect, login_state_file):
+    from comdirect_mcp.login_guard import LoginGuard
+
+    comdirect.start_login.side_effect = CredentialsRejectedError("Primary OAuth failed (HTTP 401) (invalid_grant)")
+    async with Client(mcp_server.mcp) as client:
+        first = await client.call_tool("login", {})
+        second = await client.call_tool("login", {})
+        assert first.is_error and second.is_error
+        assert "configure" in first.content[0].text and "configure" in second.content[0].text
+        comdirect.start_login.assert_called_once()
+        LoginGuard().credentials_changed()
+        comdirect.start_login.side_effect = None
+        assert not (await client.call_tool("login", {})).is_error
+    # No credential ever reaches the file.
+    assert set(json.loads(login_state_file.read_text())) == {
+        "unconfirmed_challenges",
+        "failed_confirmations",
+        "credentials_rejected",
+    }
+
+
+@pytest.mark.anyio
+async def test_other_login_errors_before_the_challenge_are_not_counted(comdirect, login_state_file):
+    comdirect.start_login.side_effect = AuthenticationError("Network error")
+    async with Client(mcp_server.mcp) as client:
+        assert (await client.call_tool("login", {})).is_error
+    assert json.loads(login_state_file.read_text())["unconfirmed_challenges"] == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("content", ["", "[]", '{"unconfirmed_challenges": "0"}'])
+async def test_unreadable_login_state_blocks_instead_of_guessing(comdirect, login_state_file, content):
+    login_state_file.parent.mkdir()
+    login_state_file.write_text(content)
+    async with Client(mcp_server.mcp) as client:
+        result = await client.call_tool("login", {})
+    assert result.is_error and "reset-login-limit" in result.content[0].text
+    comdirect.start_login.assert_not_called()

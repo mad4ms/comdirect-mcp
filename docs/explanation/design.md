@@ -9,6 +9,10 @@ move money are not accepted.
 The tool annotations are kept truthful: data tools are `readOnlyHint: true`, except `read_document`, because
 comdirect marks an unread document as read when it is downloaded.
 
+The rule is enforced below the tools: `gate.py` holds an allowlist of the login and read operations, and both HTTP
+clients check every request against it before it is sent. The generated client contains order operations, but calling
+them raises `ReadOnlyViolationError`. Redirects are not followed and every request has a timeout.
+
 ## Layers
 
 ```text
@@ -16,6 +20,8 @@ server.py      MCP tools: argument validation, structured results, errors for th
 views.py       compact agent-facing views, masking, aggregation
 client.py      ComdirectClient: API calls, paging, token refresh
 auth.py        OAuth + session + 2FA flow
+gate.py        allowlist for every HTTP request, timeouts
+performance.py realised gains and return from depot movements
 domain/        own frozen dataclasses + mappers
 _openapi/      generated client from comdirect's Swagger spec (vendored)
 ```
@@ -50,6 +56,21 @@ empty or irrelevant for a question like "what did I spend last month". The tools
 the SEPA role juggling (`remitter`/`creditor`) is resolved into one `counterparty`, payment texts are cleaned up,
 and `summarize_transactions` aggregates on the server. Less data in the context means fewer tokens, fewer
 mistakes and less personal data at the model provider.
+
+### Compact JSON, not TOON
+
+Tool results are JSON without whitespace. Measured on the demo data (`cl100k_base` tokens):
+
+| Result | Indented JSON | Compact JSON | TOON | TOON, nulls filled in |
+| --- | --- | --- | --- | --- |
+| 130 transactions | 10,408 | 7,233 | 8,398 | 5,448 |
+| 27 depot movements | 3,293 | 2,278 | 1,500 | 1,500 |
+| Wealth overview | 360 | 236 | 279 | 191 |
+
+[TOON](https://github.com/toon-format/toon) only saves tokens for tables whose rows all have the same fields. Ours
+leave out empty fields, so TOON falls back to a list that repeats every key. Filling in nulls would fix that, but the
+text would then no longer be the JSON of the structured content, clients that show the model the structured content
+would gain nothing, and small local models know JSON best. The savings do not justify a second format.
 
 ## Money as decimal strings
 
